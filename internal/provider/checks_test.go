@@ -299,6 +299,98 @@ func TestCheckAccountRefreshExpiry(t *testing.T) {
 	requireStateKeys(t, check.GetAccount().GetRefreshState(), refreshIDToken, refreshSubject)
 }
 
+func checkAccountRequiringGroups(t *testing.T, p *Provider, account *pluginv1.AuthenticateResponse) *pluginv1.CheckAccountResponse {
+	t.Helper()
+	resp, err := p.CheckAccount(context.Background(), &pluginv1.CheckAccountRequest{
+		ExternalSubject:         account.GetExternalSubject(),
+		RefreshState:            account.GetRefreshState(),
+		GroupMembershipRequired: true,
+	})
+	if err != nil {
+		t.Fatalf("CheckAccount: %v", err)
+	}
+	return resp
+}
+
+func TestCheckAccountReportsFreshGroupMembership(t *testing.T) {
+	idp := newIdP(t)
+	p := newProvider(t, baseSettings(idp))
+	account := signIn(t, p, idp, "bob").account
+	requireAccount(t, account)
+
+	idp.Set(func(idp *oidctest.IdP) { idp.Users["bob"].IDTokenClaims["groups"] = []any{"patreon_3_gold"} })
+	resp := checkAccountRequiringGroups(t, p, account)
+	requireStatus(t, resp, pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_ACTIVE)
+	groups := resp.GetAccount().GetGroupMembership().GetGroups()
+	if len(groups) != 1 || groups[0].GetId() != "patreon_3_gold" {
+		t.Fatalf("group_membership = %v, want patreon_3_gold", resp.GetAccount().GetGroupMembership())
+	}
+
+	// Leaving every group is a verified empty membership, not unknown.
+	idp.Set(func(idp *oidctest.IdP) { idp.Users["bob"].IDTokenClaims["groups"] = []any{} })
+	resp = checkAccountRequiringGroups(t, p, account)
+	requireStatus(t, resp, pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_ACTIVE)
+	if m := resp.GetAccount().GetGroupMembership(); m == nil || len(m.GetGroups()) != 0 {
+		t.Fatalf("group_membership = %v, want present and empty", m)
+	}
+}
+
+func TestCheckAccountRequiringGroupsWithoutFreshGroups(t *testing.T) {
+	// The refresh brings no ID token and userinfo has no groups claim. With
+	// no group rules of its own the plugin would answer ACTIVE; when Silo
+	// needs the groups it must answer UNSUPPORTED and keep the rotated state.
+	idp := newIdP(t)
+	idp.Set(func(idp *oidctest.IdP) { idp.OmitIDTokenOnRefresh = true })
+	p := newProvider(t, baseSettings(idp))
+	account := signIn(t, p, idp, "bob").account
+	requireAccount(t, account)
+	if account.GetGroupMembership() == nil {
+		t.Fatal("sign-in with a groups claim in the ID token reported no membership")
+	}
+
+	resp := checkAccountRequiringGroups(t, p, account)
+	requireStatus(t, resp, pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNSUPPORTED)
+	if resp.GetAccount().GetRefreshState().GetFields()[refreshToken].GetStringValue() == "" {
+		t.Error("UNSUPPORTED after a refresh must still return the refresh state")
+	}
+	requireStatus(t, checkAccount(t, p, account), pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_ACTIVE)
+}
+
+func TestCheckAccountGroupSourceIsTheConfiguredIssuer(t *testing.T) {
+	// The stored ID token comes from an issuer the settings no longer name,
+	// and the refresh returns groups only in userinfo. Those groups came from
+	// the configured issuer, so the source must name it, not the stored one,
+	// or Silo would keep applying rules confirmed for the old issuer.
+	idp := newIdP(t)
+	idp.AddUser("dave", &oidctest.User{Subject: "dave-sub", UserinfoClaims: map[string]any{"groups": []any{"silo-users"}}})
+	idp.Set(func(idp *oidctest.IdP) { idp.OmitIDTokenOnRefresh = true })
+	p := newProvider(t, baseSettings(idp))
+	account := signIn(t, p, idp, "dave").account
+	requireAccount(t, account)
+
+	const oldIssuer = "https://old-idp.example"
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.HS256, Key: []byte("0123456789abcdef0123456789abcdef")}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed, err := signer.Sign([]byte(`{"iss":"` + oldIssuer + `","sub":"dave-sub"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldIDToken, err := signed.CompactSerialize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	account.GetRefreshState().GetFields()[refreshIDToken] = structpb.NewStringValue(oldIDToken)
+	account.ExternalSubject = oldIssuer + "|dave-sub"
+
+	resp := checkAccountRequiringGroups(t, p, account)
+	requireStatus(t, resp, pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_ACTIVE)
+	if got, want := resp.GetAccount().GetGroupMembership().GetSource(), groupSource(idp.Issuer, idp.ClientID, defaultGroupsClaim); got != want {
+		t.Fatalf("group_membership source = %q, want the configured issuer's %q", got, want)
+	}
+}
+
 func TestCheckAccountWithoutFreshGroups(t *testing.T) {
 	// Groups ride only on the ID token, and the refresh returns none. The
 	// sign-in groups must not be re-used.

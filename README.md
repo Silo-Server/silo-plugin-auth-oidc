@@ -51,6 +51,17 @@ role, and manages sessions. The plugin holds no Silo account logic.
 - Applies two group rules at every sign-in and re-check: **allowed groups**
   (people in none are refused) and **admin groups** (members get the Silo
   admin role, everyone else the user role).
+- Reports the person's complete group membership so Silo can map provider
+  groups to access groups. Group ids are the claim values exactly as the
+  provider sent them, such as a Keycloak path with its leading `/`; a group
+  sent as an object needs its `id` (or SCIM `value`), and its label becomes
+  the name. When the groups claim is missing, malformed, or replaced by an
+  Entra overage reference, it reports the membership as unknown rather than
+  empty. Changing the issuer, client ID, or groups claim tells Silo the
+  group ids may mean something else, and Silo asks an administrator to check
+  its rules. When
+  Silo needs an account's groups and a re-check brings no groups claim, it
+  answers that it cannot check instead of confirming the account.
 - Answers Silo's account re-checks by redeeming the stored refresh token,
   then re-applies the group rules. It keeps a refresh token only when
   **Request offline access** is on and the provider granted `offline_access`.
