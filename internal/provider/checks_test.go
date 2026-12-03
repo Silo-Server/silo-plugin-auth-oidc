@@ -356,6 +356,41 @@ func TestCheckAccountRequiringGroupsWithoutFreshGroups(t *testing.T) {
 	requireStatus(t, checkAccount(t, p, account), pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_ACTIVE)
 }
 
+func TestCheckAccountGroupSourceIsTheConfiguredIssuer(t *testing.T) {
+	// The stored ID token comes from an issuer the settings no longer name,
+	// and the refresh returns groups only in userinfo. Those groups came from
+	// the configured issuer, so the source must name it, not the stored one,
+	// or Silo would keep applying rules confirmed for the old issuer.
+	idp := newIdP(t)
+	idp.AddUser("dave", &oidctest.User{Subject: "dave-sub", UserinfoClaims: map[string]any{"groups": []any{"silo-users"}}})
+	idp.Set(func(idp *oidctest.IdP) { idp.OmitIDTokenOnRefresh = true })
+	p := newProvider(t, baseSettings(idp))
+	account := signIn(t, p, idp, "dave").account
+	requireAccount(t, account)
+
+	const oldIssuer = "https://old-idp.example"
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.HS256, Key: []byte("0123456789abcdef0123456789abcdef")}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed, err := signer.Sign([]byte(`{"iss":"` + oldIssuer + `","sub":"dave-sub"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldIDToken, err := signed.CompactSerialize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	account.GetRefreshState().GetFields()[refreshIDToken] = structpb.NewStringValue(oldIDToken)
+	account.ExternalSubject = oldIssuer + "|dave-sub"
+
+	resp := checkAccountRequiringGroups(t, p, account)
+	requireStatus(t, resp, pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_ACTIVE)
+	if got, want := resp.GetAccount().GetGroupMembership().GetSource(), groupSource(idp.Issuer, idp.ClientID, defaultGroupsClaim); got != want {
+		t.Fatalf("group_membership source = %q, want the configured issuer's %q", got, want)
+	}
+}
+
 func TestCheckAccountWithoutFreshGroups(t *testing.T) {
 	// Groups ride only on the ID token, and the refresh returns none. The
 	// sign-in groups must not be re-used.

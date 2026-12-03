@@ -386,6 +386,8 @@ func buildAccount(cfg Config, claims map[string]any) (*pluginv1.AuthenticateResp
 		Groups:          groups,
 		PictureUrl:      pictureURL(claims, cfg.PictureClaim),
 		ManagedRole:     role,
-		GroupMembership: groupMembership(claims, cfg.GroupsClaim, iss, cfg.ClientID),
+		// The configured issuer, not iss: a re-check without a fresh ID token
+		// reuses the stored iss, while the groups came from this issuer.
+		GroupMembership: groupMembership(claims, cfg.GroupsClaim, cfg.Issuer, cfg.ClientID),
 	}, nil
 }
