@@ -1,6 +1,8 @@
 package provider
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/url"
@@ -125,6 +127,100 @@ func extractGroups(claims map[string]any, path string) []string {
 		}
 	}
 	return groups
+}
+
+// groupMembership reads the complete group membership from the claim at path
+// for the host's access decisions. Unlike extractGroups it never guesses: it
+// returns nil (membership unknown) when the claim is absent, which is also how
+// an Entra group overage arrives, or when any part of it is malformed, because
+// a partial list could match the wrong rule. A present claim with no entries
+// is a verified empty membership. Ids are the values exactly as the provider
+// sent them; source fingerprints the issuer, client and claim path.
+func groupMembership(claims map[string]any, path, issuer, clientID string) *pluginv1.AuthGroupMembership {
+	value, ok := lookupClaim(claims, path)
+	if !ok {
+		return nil
+	}
+	membership := &pluginv1.AuthGroupMembership{Source: groupSource(issuer, clientID, path)}
+	seen := map[string]struct{}{}
+	addNamed := func(id, name string) bool {
+		if strings.TrimSpace(id) == "" {
+			return false
+		}
+		if _, dup := seen[id]; !dup {
+			seen[id] = struct{}{}
+			membership.Groups = append(membership.Groups, &pluginv1.AuthGroup{Id: id, Name: name})
+		}
+		return true
+	}
+	add := func(id string) bool { return addNamed(id, groupDisplayName(id)) }
+	switch v := value.(type) {
+	case string:
+		if !add(v) {
+			return nil
+		}
+	case []any:
+		for _, entry := range v {
+			ok := false
+			switch e := entry.(type) {
+			case string:
+				ok = add(e)
+			case map[string]any:
+				// A label can repeat across groups, so an object needs its
+				// stable id ("id", or SCIM's "value"); the label is the name.
+				ok = addNamed(firstString(e, "id", "value"), firstString(e, "name", "displayName", "display"))
+			}
+			if !ok {
+				return nil
+			}
+		}
+	case map[string]any:
+		keys := make([]string, 0, len(v))
+		for key := range v {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			if !add(key) {
+				return nil
+			}
+		}
+	default:
+		return nil
+	}
+	return membership
+}
+
+// groupSource fingerprints where membership is read: the issuer, the client
+// and the groups claim path. The client is part of it because some claims
+// are scoped to the client's project (Zitadel's project roles), so the same
+// role key can mean something else under another client.
+func groupSource(issuer, clientID, path string) string {
+	sum := sha256.Sum256([]byte("oidc\x00" + issuer + "\x00" + clientID + "\x00" + path))
+	return "oidc:" + hex.EncodeToString(sum[:16])
+}
+
+// firstString is the first of fields that holds a non-empty string.
+func firstString(object map[string]any, fields ...string) string {
+	for _, field := range fields {
+		if s, ok := object[field].(string); ok && s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+// groupDisplayName is the operator-facing form of a group id: the last
+// segment of a Keycloak path, or the name part of a Kanidm SPN.
+func groupDisplayName(id string) string {
+	name := id
+	if i := strings.LastIndex(name, "/"); i >= 0 && i < len(name)-1 {
+		name = name[i+1:]
+	}
+	if before, _, found := strings.Cut(name, "@"); found && before != "" {
+		name = before
+	}
+	return name
 }
 
 // groupMatches compares a configured group with one the provider sent,
@@ -290,5 +386,6 @@ func buildAccount(cfg Config, claims map[string]any) (*pluginv1.AuthenticateResp
 		Groups:          groups,
 		PictureUrl:      pictureURL(claims, cfg.PictureClaim),
 		ManagedRole:     role,
+		GroupMembership: groupMembership(claims, cfg.GroupsClaim, iss, cfg.ClientID),
 	}, nil
 }

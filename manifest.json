@@ -49,7 +49,8 @@
         "oauth2"
       ],
       "metadata": {
-        "connection_test": true
+        "connection_test": true,
+        "group_membership": true
       }
     },
     {

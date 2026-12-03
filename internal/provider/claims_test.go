@@ -45,6 +45,80 @@ func TestGroupMatches(t *testing.T) {
 	}
 }
 
+func TestGroupMembership(t *testing.T) {
+	claims := map[string]any{
+		"groups":      []any{"/tiers/gold", "silo-users@idm.example", "Gold", "/tiers/gold"},
+		"empty":       []any{},
+		"single":      "solo",
+		"zitadel":     map[string]any{"z-role": map[string]any{}, "a-role": map[string]any{}},
+		"objects":     []any{map[string]any{"id": "g1", "name": "Gold"}, map[string]any{"value": "g2", "display": "Silver"}},
+		"labels-only": []any{map[string]any{"name": "named"}},
+		"non-string":  []any{"a", 7},
+		"blank":       []any{"a", " "},
+		"nameless":    []any{map[string]any{"id": 3}},
+		"number":      7,
+		"blank-alone": "",
+	}
+	type group struct{ id, name string }
+	tests := []struct {
+		path string
+		want []group // nil: membership unknown
+	}{
+		// Ids exactly as sent, so "/tiers/gold" and "Gold" stay distinct.
+		{"groups", []group{{"/tiers/gold", "gold"}, {"silo-users@idm.example", "silo-users"}, {"Gold", "Gold"}}},
+		{"empty", []group{}},
+		{"single", []group{{"solo", "solo"}}},
+		{"zitadel", []group{{"a-role", "a-role"}, {"z-role", "z-role"}}},
+		// An object's stable id is the id; its label is only the name.
+		{"objects", []group{{"g1", "Gold"}, {"g2", "Silver"}}},
+		// Absent (also how an Entra overage arrives) or partly unreadable:
+		// unknown, never a partial list.
+		{"missing", nil},
+		{"non-string", nil},
+		{"blank", nil},
+		{"nameless", nil},
+		{"labels-only", nil},
+		{"number", nil},
+		{"blank-alone", nil},
+	}
+	for _, tt := range tests {
+		got := groupMembership(claims, tt.path, "https://idp.example", "silo")
+		if tt.want == nil {
+			if got != nil {
+				t.Errorf("groupMembership(%q) = %v, want unset", tt.path, got)
+			}
+			continue
+		}
+		if got == nil {
+			t.Errorf("groupMembership(%q) = unset, want %v", tt.path, tt.want)
+			continue
+		}
+		var groups []group
+		for _, g := range got.GetGroups() {
+			groups = append(groups, group{g.GetId(), g.GetName()})
+		}
+		if !slices.Equal(groups, tt.want) {
+			t.Errorf("groupMembership(%q) = %v, want %v", tt.path, groups, tt.want)
+		}
+	}
+}
+
+func TestGroupSourceChangesOnlyWithIssuerClientOrClaim(t *testing.T) {
+	base := groupSource("https://idp.example", "silo", "groups")
+	if base == "" || base != groupSource("https://idp.example", "silo", "groups") {
+		t.Fatalf("groupSource is not stable: %q", base)
+	}
+	for _, other := range []string{
+		groupSource("https://other.example", "silo", "groups"),
+		groupSource("https://idp.example", "other-client", "groups"),
+		groupSource("https://idp.example", "silo", "roles"),
+	} {
+		if other == base {
+			t.Fatal("groupSource did not change with the issuer, client or claim path")
+		}
+	}
+}
+
 func TestExtractGroups(t *testing.T) {
 	claims := map[string]any{
 		"groups":       []any{"a", " b ", "a", "", 7},

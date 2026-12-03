@@ -299,6 +299,63 @@ func TestCheckAccountRefreshExpiry(t *testing.T) {
 	requireStateKeys(t, check.GetAccount().GetRefreshState(), refreshIDToken, refreshSubject)
 }
 
+func checkAccountRequiringGroups(t *testing.T, p *Provider, account *pluginv1.AuthenticateResponse) *pluginv1.CheckAccountResponse {
+	t.Helper()
+	resp, err := p.CheckAccount(context.Background(), &pluginv1.CheckAccountRequest{
+		ExternalSubject:         account.GetExternalSubject(),
+		RefreshState:            account.GetRefreshState(),
+		GroupMembershipRequired: true,
+	})
+	if err != nil {
+		t.Fatalf("CheckAccount: %v", err)
+	}
+	return resp
+}
+
+func TestCheckAccountReportsFreshGroupMembership(t *testing.T) {
+	idp := newIdP(t)
+	p := newProvider(t, baseSettings(idp))
+	account := signIn(t, p, idp, "bob").account
+	requireAccount(t, account)
+
+	idp.Set(func(idp *oidctest.IdP) { idp.Users["bob"].IDTokenClaims["groups"] = []any{"patreon_3_gold"} })
+	resp := checkAccountRequiringGroups(t, p, account)
+	requireStatus(t, resp, pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_ACTIVE)
+	groups := resp.GetAccount().GetGroupMembership().GetGroups()
+	if len(groups) != 1 || groups[0].GetId() != "patreon_3_gold" {
+		t.Fatalf("group_membership = %v, want patreon_3_gold", resp.GetAccount().GetGroupMembership())
+	}
+
+	// Leaving every group is a verified empty membership, not unknown.
+	idp.Set(func(idp *oidctest.IdP) { idp.Users["bob"].IDTokenClaims["groups"] = []any{} })
+	resp = checkAccountRequiringGroups(t, p, account)
+	requireStatus(t, resp, pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_ACTIVE)
+	if m := resp.GetAccount().GetGroupMembership(); m == nil || len(m.GetGroups()) != 0 {
+		t.Fatalf("group_membership = %v, want present and empty", m)
+	}
+}
+
+func TestCheckAccountRequiringGroupsWithoutFreshGroups(t *testing.T) {
+	// The refresh brings no ID token and userinfo has no groups claim. With
+	// no group rules of its own the plugin would answer ACTIVE; when Silo
+	// needs the groups it must answer UNSUPPORTED and keep the rotated state.
+	idp := newIdP(t)
+	idp.Set(func(idp *oidctest.IdP) { idp.OmitIDTokenOnRefresh = true })
+	p := newProvider(t, baseSettings(idp))
+	account := signIn(t, p, idp, "bob").account
+	requireAccount(t, account)
+	if account.GetGroupMembership() == nil {
+		t.Fatal("sign-in with a groups claim in the ID token reported no membership")
+	}
+
+	resp := checkAccountRequiringGroups(t, p, account)
+	requireStatus(t, resp, pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNSUPPORTED)
+	if resp.GetAccount().GetRefreshState().GetFields()[refreshToken].GetStringValue() == "" {
+		t.Error("UNSUPPORTED after a refresh must still return the refresh state")
+	}
+	requireStatus(t, checkAccount(t, p, account), pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_ACTIVE)
+}
+
 func TestCheckAccountWithoutFreshGroups(t *testing.T) {
 	// Groups ride only on the ID token, and the refresh returns none. The
 	// sign-in groups must not be re-used.

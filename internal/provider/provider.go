@@ -455,6 +455,14 @@ func (p *Provider) CheckAccount(ctx context.Context, req *pluginv1.CheckAccountR
 		p.logger.Warn("account check: account key changed; was the account key setting changed?")
 		return p.checkWithState(pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_NOT_PERMITTED, nil, state)
 	}
+	if req.GetGroupMembershipRequired() && account.GetGroupMembership() == nil {
+		// Silo acts on this account's groups, and neither a fresh ID token
+		// nor userinfo carried a usable groups claim. ACTIVE would keep the
+		// sessions sliding while Silo can't confirm the groups.
+		p.logger.Warn("account check: the refresh returned no usable groups claim; Silo needs the account's groups",
+			"groups_claim", cfg.GroupsClaim)
+		return p.checkWithState(pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNSUPPORTED, nil, state)
+	}
 	return p.checkWithState(pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_ACTIVE, account, state)
 }
 
