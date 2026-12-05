@@ -266,20 +266,25 @@ type SkippedKey struct {
 	KeyID string
 	// Type is the entry's kty, followed by its crv or alg when present.
 	Type string
+	// Algorithm is the entry's alg, when it names one.
+	Algorithm string
 }
 
 func (k SkippedKey) String() string {
 	return fmt.Sprintf("kid %q (%s)", k.KeyID, k.Type)
 }
 
-// skipped returns the entry under kid that the client could not parse, when
-// no key it did parse under that kid can verify alg, so a refusal can name the
-// key the provider signed with instead of reporting an unknown one.
+// skipped returns the entry under kid that the client could not parse and
+// that could have made alg, when no key it did parse under that kid can verify
+// alg, so a refusal can name the key the provider signed with instead of
+// reporting an unknown one.
 func (s *KeySet) skipped(kid, alg string) (SkippedKey, bool) {
 	if kid == "" || slices.ContainsFunc(s.Keys, func(key jose.JSONWebKey) bool { return key.KeyID == kid && CanVerify(key, alg) }) {
 		return SkippedKey{}, false
 	}
-	i := slices.IndexFunc(s.Skipped, func(key SkippedKey) bool { return key.KeyID == kid })
+	i := slices.IndexFunc(s.Skipped, func(key SkippedKey) bool {
+		return key.KeyID == kid && (key.Algorithm == "" || key.Algorithm == alg)
+	})
 	if i < 0 {
 		return SkippedKey{}, false
 	}
@@ -304,30 +309,31 @@ func (s *KeySet) SigningKeys() []jose.JSONWebKey {
 }
 
 // CanVerify reports whether key can verify a signature made with alg. Sign-in
-// and the connection test both use it to pick keys. A key that names its
-// algorithm verifies only that one; a key without alg verifies the
-// algorithms its type can make.
+// and the connection test both use it to pick keys. The key's type has to fit
+// alg, and a key that names its algorithm verifies only that one.
 func CanVerify(key jose.JSONWebKey, alg string) bool {
-	if !verifiesSignatures(key) {
+	if !verifiesSignatures(key) || (key.Algorithm != "" && key.Algorithm != alg) {
 		return false
-	}
-	if key.Algorithm != "" {
-		return key.Algorithm == alg
 	}
 	return keyTypeFits(key.Key, alg)
 }
 
-// keyTypeFits reports whether a public key of this type can verify alg. It
-// matters only for JWKS keys without alg; ML-DSA (AKP) keys always carry one.
-// A new algorithm whose keys can come without alg needs a case here.
+// keyTypeFits reports whether a public key of this type can verify alg, as
+// go-jose's verifiers require. A new algorithm needs a case here.
 func keyTypeFits(key any, alg string) bool {
 	switch k := key.(type) {
 	case *rsa.PublicKey:
 		return strings.HasPrefix(alg, "RS") || strings.HasPrefix(alg, "PS")
 	case *ecdsa.PublicKey:
-		curves := map[string]elliptic.Curve{"ES256": elliptic.P256(), "ES384": elliptic.P384(), "ES512": elliptic.P521()}
-		curve, ok := curves[alg]
-		return ok && k.Curve == curve
+		switch alg {
+		case "ES256":
+			return k.Curve == elliptic.P256()
+		case "ES384":
+			return k.Curve == elliptic.P384()
+		case "ES512":
+			return k.Curve == elliptic.P521()
+		}
+		return false
 	case ed25519.PublicKey:
 		return alg == "EdDSA"
 	default:
@@ -373,7 +379,7 @@ func describeKey(entry json.RawMessage) (SkippedKey, string) {
 			parts = append(parts, part)
 		}
 	}
-	return SkippedKey{KeyID: fields.KeyID, Type: strings.Join(parts, " ")}, fields.Use
+	return SkippedKey{KeyID: fields.KeyID, Type: strings.Join(parts, " "), Algorithm: fields.Algorithm}, fields.Use
 }
 
 // NewClient validates settings and builds a client. It does no network I/O.

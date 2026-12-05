@@ -75,9 +75,20 @@ func TestKeySetParse(t *testing.T) {
 	if _, ok := both.skipped("k1", "RS256"); ok {
 		t.Error("skipped(k1, RS256) reported though the RS256 key can verify")
 	}
+
+	// A skipped entry that names another algorithm can't explain the token.
+	named := rawKeySet{Keys: []json.RawMessage{
+		json.RawMessage(`{"kty":"OKP","crv":"Ed448","kid":"k2","use":"sig","alg":"EdDSA","x":"` + x + `"}`),
+	}}.parse()
+	if _, ok := named.skipped("k2", "RS256"); ok {
+		t.Error("skipped(k2, RS256) blamed an EdDSA entry")
+	}
+	if _, ok := named.skipped("k2", "EdDSA"); !ok {
+		t.Error("skipped(k2, EdDSA) not found")
+	}
 }
 
-func TestCanVerifyKeysWithoutAlg(t *testing.T) {
+func TestCanVerify(t *testing.T) {
 	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
@@ -112,9 +123,14 @@ func TestCanVerifyKeysWithoutAlg(t *testing.T) {
 			}
 		}
 	}
-	// A key that names its algorithm verifies only that one.
+	// A key that names its algorithm verifies only that one, and only when
+	// its type fits: a P-384 key labelled ES256 can't verify ES256.
 	named := jose.JSONWebKey{Key: &rsaKey.PublicKey, Use: "sig", Algorithm: "RS256"}
 	if !CanVerify(named, "RS256") || CanVerify(named, "PS256") {
 		t.Error("an RS256 key must verify RS256 only")
+	}
+	mislabelled := jose.JSONWebKey{Key: &ecKey.PublicKey, Use: "sig", Algorithm: "ES256"}
+	if CanVerify(mislabelled, "ES256") {
+		t.Error("a P-384 key labelled ES256 must not verify ES256")
 	}
 }
