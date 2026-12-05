@@ -154,13 +154,7 @@ func (c *Client) verificationKeys(ctx context.Context, kid, algorithm string, fo
 		if kid != "" && key.KeyID != kid {
 			continue
 		}
-		if key.Use != "" && key.Use != "sig" {
-			continue
-		}
-		if key.Algorithm != "" && key.Algorithm != algorithm {
-			continue
-		}
-		if !key.Valid() || !key.IsPublic() {
+		if !verifiesSignatures(key) || (key.Algorithm != "" && key.Algorithm != algorithm) {
 			continue
 		}
 		keys = append(keys, key)

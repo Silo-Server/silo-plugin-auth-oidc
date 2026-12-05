@@ -44,4 +44,14 @@ func TestKeySetParse(t *testing.T) {
 	if strings.Contains(got, "enc-key") {
 		t.Error("an encryption key was reported")
 	}
+
+	// A parsed encryption key under the same kid as a skipped signing key
+	// can't verify the token, so the skipped key is still the one named.
+	shared := rawKeySet{Keys: []json.RawMessage{
+		json.RawMessage(`{"kty":"OKP","crv":"Ed448","kid":"k1","use":"sig","x":"` + x + `"}`),
+		json.RawMessage(strings.Replace(string(rsaEntry("k1", 2048)), `"use":"sig"`, `"use":"enc"`, 1)),
+	}}.parse()
+	if skipped, ok := shared.skipped("k1"); !ok || skipped.Type != "OKP Ed448" {
+		t.Errorf("skipped(k1) = %v, %v; want the Ed448 entry", skipped, ok)
+	}
 }

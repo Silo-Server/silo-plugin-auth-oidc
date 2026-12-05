@@ -269,10 +269,10 @@ func (k SkippedKey) String() string {
 }
 
 // skipped returns the entry under kid that the client could not parse, when
-// no key it did parse carries that kid, so a refusal can name the key the
-// provider signed with instead of reporting an unknown one.
+// no signing key it did parse carries that kid, so a refusal can name the key
+// the provider signed with instead of reporting an unknown one.
 func (s *KeySet) skipped(kid string) (SkippedKey, bool) {
-	if kid == "" || slices.ContainsFunc(s.Keys, func(key jose.JSONWebKey) bool { return key.KeyID == kid }) {
+	if kid == "" || slices.ContainsFunc(s.Keys, func(key jose.JSONWebKey) bool { return key.KeyID == kid && verifiesSignatures(key) }) {
 		return SkippedKey{}, false
 	}
 	i := slices.IndexFunc(s.Skipped, func(key SkippedKey) bool { return key.KeyID == kid })
@@ -280,6 +280,12 @@ func (s *KeySet) skipped(kid string) (SkippedKey, bool) {
 		return SkippedKey{}, false
 	}
 	return s.Skipped[i], true
+}
+
+// verifiesSignatures reports whether a parsed JWKS key can verify a
+// signature: a valid public key meant for signatures.
+func verifiesSignatures(key jose.JSONWebKey) bool {
+	return key.Valid() && key.IsPublic() && (key.Use == "" || key.Use == "sig")
 }
 
 // rawKeySet is a JWKS before its entries are parsed one at a time.
