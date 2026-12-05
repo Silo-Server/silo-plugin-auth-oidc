@@ -250,6 +250,7 @@ type Client struct {
 	doc        *Discovery
 	docFetched time.Time
 	keys       *KeySet
+	keysExpire time.Time
 	keysForced time.Time
 }
 
@@ -525,18 +526,25 @@ func ValidateDiscovery(doc *Discovery, issuer string) error {
 	return nil
 }
 
-// JWKS returns the provider's signing keys. With force set it refetches them,
-// at most once per minimum refresh interval, so tokens with made-up key IDs
-// cannot make the plugin hammer the provider.
+// JWKS returns the provider's signing keys. The cached set expires with the
+// discovery document that named its URL, at most the discovery lifetime after
+// the fetch, so a key the provider stops publishing stops verifying within
+// about that time. An expired set is never used: if the refetch fails, JWKS
+// fails. With force set it refetches a fresh set too, at most once per
+// minimum refresh interval, so tokens with made-up key IDs cannot make the
+// plugin hammer the provider.
 func (c *Client) JWKS(ctx context.Context, force bool) (*KeySet, error) {
 	c.mu.Lock()
 	cached := c.keys
 	if cached != nil {
-		if !force || time.Since(c.keysForced) < jwksMinRefresh {
+		fresh := time.Now().Before(c.keysExpire)
+		if fresh && (!force || time.Since(c.keysForced) < jwksMinRefresh) {
 			c.mu.Unlock()
 			return cached, nil
 		}
-		c.keysForced = time.Now()
+		if force {
+			c.keysForced = time.Now()
+		}
 	}
 	c.mu.Unlock()
 	doc, err := c.Discovery(ctx)
@@ -550,6 +558,13 @@ func (c *Client) JWKS(ctx context.Context, force bool) (*KeySet, error) {
 	set := raw.parse()
 	c.mu.Lock()
 	c.keys = &set
+	c.keysExpire = time.Now().Add(discoveryTTL)
+	if c.doc != doc {
+		// Discovery changed during the fetch; refetch from the new document.
+		c.keysExpire = time.Now()
+	} else if docExpire := c.docFetched.Add(discoveryTTL); docExpire.Before(c.keysExpire) {
+		c.keysExpire = docExpire
+	}
 	c.mu.Unlock()
 	return &set, nil
 }

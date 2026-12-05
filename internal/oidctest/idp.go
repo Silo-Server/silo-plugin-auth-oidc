@@ -147,6 +147,9 @@ type IdP struct {
 	SignWithForeignKey bool
 	// TokenStatus, when set, makes the token endpoint answer with this status.
 	TokenStatus int
+	// JWKSStatus, when set, makes the JWKS endpoint answer with this status
+	// and no keys. The fetch is still counted.
+	JWKSStatus int
 	// AuthMethod requires client_secret_basic or client_secret_post; empty
 	// accepts both.
 	AuthMethod string
@@ -405,6 +408,11 @@ func (idp *IdP) handleJWKS(w http.ResponseWriter, r *http.Request) {
 	}
 	idp.mu.Lock()
 	idp.JWKSFetches++
+	if status := idp.JWKSStatus; status != 0 {
+		idp.mu.Unlock()
+		w.WriteHeader(status)
+		return
+	}
 	keys := make([]any, 0, len(idp.ExtraJWKS)+len(idp.keys))
 	for _, extra := range idp.ExtraJWKS {
 		keys = append(keys, extra)
