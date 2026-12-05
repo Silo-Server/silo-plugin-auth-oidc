@@ -6,6 +6,10 @@ package oidc
 import (
 	"cmp"
 	"context"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -269,10 +273,10 @@ func (k SkippedKey) String() string {
 }
 
 // skipped returns the entry under kid that the client could not parse, when
-// no signing key it did parse carries that kid, so a refusal can name the key
-// the provider signed with instead of reporting an unknown one.
-func (s *KeySet) skipped(kid string) (SkippedKey, bool) {
-	if kid == "" || slices.ContainsFunc(s.Keys, func(key jose.JSONWebKey) bool { return key.KeyID == kid && verifiesSignatures(key) }) {
+// no key it did parse under that kid can verify alg, so a refusal can name the
+// key the provider signed with instead of reporting an unknown one.
+func (s *KeySet) skipped(kid, alg string) (SkippedKey, bool) {
+	if kid == "" || slices.ContainsFunc(s.Keys, func(key jose.JSONWebKey) bool { return key.KeyID == kid && CanVerify(key, alg) }) {
 		return SkippedKey{}, false
 	}
 	i := slices.IndexFunc(s.Skipped, func(key SkippedKey) bool { return key.KeyID == kid })
@@ -301,9 +305,34 @@ func (s *KeySet) SigningKeys() []jose.JSONWebKey {
 
 // CanVerify reports whether key can verify a signature made with alg. Sign-in
 // and the connection test both use it to pick keys. A key that names its
-// algorithm verifies only that one; a key without alg is tried for any.
+// algorithm verifies only that one; a key without alg verifies the
+// algorithms its type can make.
 func CanVerify(key jose.JSONWebKey, alg string) bool {
-	return verifiesSignatures(key) && (key.Algorithm == "" || key.Algorithm == alg)
+	if !verifiesSignatures(key) {
+		return false
+	}
+	if key.Algorithm != "" {
+		return key.Algorithm == alg
+	}
+	return keyTypeFits(key.Key, alg)
+}
+
+// keyTypeFits reports whether a public key of this type can verify alg. It
+// matters only for JWKS keys without alg; ML-DSA (AKP) keys always carry one.
+// A new algorithm whose keys can come without alg needs a case here.
+func keyTypeFits(key any, alg string) bool {
+	switch k := key.(type) {
+	case *rsa.PublicKey:
+		return strings.HasPrefix(alg, "RS") || strings.HasPrefix(alg, "PS")
+	case *ecdsa.PublicKey:
+		curves := map[string]elliptic.Curve{"ES256": elliptic.P256(), "ES384": elliptic.P384(), "ES512": elliptic.P521()}
+		curve, ok := curves[alg]
+		return ok && k.Curve == curve
+	case ed25519.PublicKey:
+		return alg == "EdDSA"
+	default:
+		return false
+	}
 }
 
 // rawKeySet is a JWKS before its entries are parsed one at a time.

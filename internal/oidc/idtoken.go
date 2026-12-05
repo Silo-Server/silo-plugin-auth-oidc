@@ -125,7 +125,7 @@ func (c *Client) verifySignature(ctx context.Context, raw string) ([]byte, error
 		// A key of a type the plugin cannot verify is the provider's setup,
 		// not a bad token, so it is reported like an unusable JWKS: the key
 		// the token names, or for a token without a kid, any such key.
-		if skipped, ok := set.skipped(header.KeyID); ok {
+		if skipped, ok := set.skipped(header.KeyID, string(algorithm)); ok {
 			return nil, fmt.Errorf("%w: the provider signed with %s, a key the plugin cannot use", ErrConfig, skipped)
 		}
 		if header.KeyID == "" && len(set.Skipped) > 0 {

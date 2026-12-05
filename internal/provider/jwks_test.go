@@ -128,17 +128,31 @@ func TestTestConnectionNamesSkippedKeys(t *testing.T) {
 }
 
 // A provider that advertises EdDSA but publishes an Ed448 key the plugin
-// skips, beside an RS256 key, fails every sign-in, so the test must fail too.
+// skips, beside an RSA key, fails every sign-in, so the test must fail too,
+// whether or not the RSA key names its alg.
 func TestTestConnectionNeedsAKeyForTheAdvertisedAlgorithm(t *testing.T) {
-	idp := newIdP(t)
-	idp.Set(func(idp *oidctest.IdP) {
-		idp.ExtraJWKS = []json.RawMessage{ed448Entry()}
-		idp.MutateDiscovery = func(doc map[string]any) { doc["id_token_signing_alg_values_supported"] = []string{"EdDSA"} }
-	})
-	resp := runTest(t, New(nil), baseSettings(idp))
-	step := stepsByID(resp)[stepJWKS]
-	if resp.GetOk() || step.GetOk() || !strings.Contains(step.GetMessage(), "none of its signing keys the plugin can use is for that") ||
-		!strings.Contains(step.GetMessage(), `kid "ed448-key" (OKP Ed448)`) {
-		t.Fatalf("jwks step = %v %q, want a failure naming the skipped Ed448 key", step.GetOk(), step.GetMessage())
+	for _, omitAlg := range []bool{false, true} {
+		idp := newIdP(t)
+		idp.Set(func(idp *oidctest.IdP) {
+			idp.ExtraJWKS = []json.RawMessage{ed448Entry()}
+			idp.OmitKeyAlg = omitAlg
+			idp.MutateDiscovery = func(doc map[string]any) { doc["id_token_signing_alg_values_supported"] = []string{"EdDSA"} }
+		})
+		resp := runTest(t, New(nil), baseSettings(idp))
+		step := stepsByID(resp)[stepJWKS]
+		if resp.GetOk() || step.GetOk() || !strings.Contains(step.GetMessage(), "none of its signing keys the plugin can use is for that") ||
+			!strings.Contains(step.GetMessage(), `kid "ed448-key" (OKP Ed448)`) {
+			t.Fatalf("RSA key without alg = %v: jwks step = %v %q, want a failure naming the skipped Ed448 key", omitAlg, step.GetOk(), step.GetMessage())
+		}
+	}
+}
+
+// Keys published without alg, as Entra ID does, still sign people in.
+func TestSignInWithKeysWithoutAlg(t *testing.T) {
+	for _, alg := range []jose.SignatureAlgorithm{jose.RS256, jose.ES384, jose.EdDSA} {
+		idp := newIdP(t, oidctest.WithAlgorithm(alg))
+		idp.Set(func(idp *oidctest.IdP) { idp.OmitKeyAlg = true })
+		p := newProvider(t, baseSettings(idp))
+		requireAccount(t, signIn(t, p, idp, "alice").account)
 	}
 }

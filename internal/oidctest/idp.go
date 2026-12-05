@@ -157,6 +157,8 @@ type IdP struct {
 	// HideSigningKeys leaves the signing keys out of the JWKS, so it holds
 	// only ExtraJWKS.
 	HideSigningKeys bool
+	// OmitKeyAlg publishes the signing keys without alg, as Entra ID does.
+	OmitKeyAlg bool
 	// CheckRedirectAsClient answers an authorization_code grant whose
 	// redirect_uri is not registered with invalid_client before looking at the
 	// code, as authentik does.
@@ -401,7 +403,11 @@ func (idp *IdP) handleJWKS(w http.ResponseWriter, r *http.Request) {
 		if idp.HideSigningKeys {
 			break
 		}
-		keys = append(keys, jose.JSONWebKey{Key: key.public, KeyID: key.kid, Algorithm: string(key.alg), Use: "sig"})
+		alg := string(key.alg)
+		if idp.OmitKeyAlg {
+			alg = ""
+		}
+		keys = append(keys, jose.JSONWebKey{Key: key.public, KeyID: key.kid, Algorithm: alg, Use: "sig"})
 	}
 	idp.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"keys": keys})

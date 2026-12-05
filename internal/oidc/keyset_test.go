@@ -1,10 +1,17 @@
 package oidc
 
 import (
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
 	"strings"
 	"testing"
+
+	jose "github.com/go-jose/go-jose/v4"
 )
 
 func rsaEntry(kid string, bits int) json.RawMessage {
@@ -32,13 +39,13 @@ func TestKeySetParse(t *testing.T) {
 	if got != want {
 		t.Fatalf("skipped = %q, want %q", got, want)
 	}
-	if _, ok := set.skipped("rsa-16384"); !ok {
+	if _, ok := set.skipped("rsa-16384", "RS256"); !ok {
 		t.Error("skipped(rsa-16384) not found")
 	}
-	if _, ok := set.skipped("rsa-8192"); ok {
+	if _, ok := set.skipped("rsa-8192", "RS256"); ok {
 		t.Error("skipped(rsa-8192) reported a key the client parsed")
 	}
-	if _, ok := set.skipped(""); ok {
+	if _, ok := set.skipped("", "RS256"); ok {
 		t.Error("skipped(\"\") matched a key")
 	}
 	if strings.Contains(got, "enc-key") {
@@ -51,7 +58,63 @@ func TestKeySetParse(t *testing.T) {
 		json.RawMessage(`{"kty":"OKP","crv":"Ed448","kid":"k1","use":"sig","x":"` + x + `"}`),
 		json.RawMessage(strings.Replace(string(rsaEntry("k1", 2048)), `"use":"sig"`, `"use":"enc"`, 1)),
 	}}.parse()
-	if skipped, ok := shared.skipped("k1"); !ok || skipped.Type != "OKP Ed448" {
+	if skipped, ok := shared.skipped("k1", "EdDSA"); !ok || skipped.Type != "OKP Ed448" {
 		t.Errorf("skipped(k1) = %v, %v; want the Ed448 entry", skipped, ok)
+	}
+
+	// An RS256 signing key under the same kid can't verify an EdDSA token
+	// either, so it doesn't hide the Ed448 entry; it does for RS256.
+	rs := strings.Replace(string(rsaEntry("k1", 2048)), `"use":"sig"`, `"use":"sig","alg":"RS256"`, 1)
+	both := rawKeySet{Keys: []json.RawMessage{
+		json.RawMessage(`{"kty":"OKP","crv":"Ed448","kid":"k1","use":"sig","x":"` + x + `"}`),
+		json.RawMessage(rs),
+	}}.parse()
+	if _, ok := both.skipped("k1", "EdDSA"); !ok {
+		t.Error("skipped(k1, EdDSA) hidden by an RS256 key")
+	}
+	if _, ok := both.skipped("k1", "RS256"); ok {
+		t.Error("skipped(k1, RS256) reported though the RS256 key can verify")
+	}
+}
+
+func TestCanVerifyKeysWithoutAlg(t *testing.T) {
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ecKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edPublic, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name string
+		key  any
+		yes  []string
+		no   []string
+	}{
+		{"RSA", &rsaKey.PublicKey, []string{"RS256", "PS512"}, []string{"ES256", "EdDSA", "ML-DSA-65"}},
+		{"EC P-384", &ecKey.PublicKey, []string{"ES384"}, []string{"ES256", "ES512", "RS256", "EdDSA"}},
+		{"Ed25519", edPublic, []string{"EdDSA"}, []string{"RS256", "ES256"}},
+	} {
+		key := jose.JSONWebKey{Key: tt.key, Use: "sig"}
+		for _, alg := range tt.yes {
+			if !CanVerify(key, alg) {
+				t.Errorf("%s without alg: CanVerify(%s) = false", tt.name, alg)
+			}
+		}
+		for _, alg := range tt.no {
+			if CanVerify(key, alg) {
+				t.Errorf("%s without alg: CanVerify(%s) = true", tt.name, alg)
+			}
+		}
+	}
+	// A key that names its algorithm verifies only that one.
+	named := jose.JSONWebKey{Key: &rsaKey.PublicKey, Use: "sig", Algorithm: "RS256"}
+	if !CanVerify(named, "RS256") || CanVerify(named, "PS256") {
+		t.Error("an RS256 key must verify RS256 only")
 	}
 }
