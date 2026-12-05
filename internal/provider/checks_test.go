@@ -151,6 +151,27 @@ func TestCheckAccountStatuses(t *testing.T) {
 			t.Errorf("the refresh token was redeemed without usable provider metadata")
 		}
 	})
+	t.Run("JWKS outage is UNAVAILABLE without a grant, then recovers", func(t *testing.T) {
+		idp := newIdP(t)
+		cfg := groupsSettings(idp)
+		account := signIn(t, newProvider(t, cfg), idp, "alice").account
+		requireAccount(t, account)
+		// A new provider holds no keys, as one does once its cached keys
+		// expire: the check has to fetch them before the grant.
+		p := newProvider(t, cfg)
+		idp.Set(func(idp *oidctest.IdP) { idp.JWKSStatus = 503 })
+		tokens := tokenCount(idp)
+		requireStatus(t, checkAccount(t, p, account), pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNAVAILABLE)
+		if tokenCount(idp) != tokens {
+			t.Errorf("the refresh token was redeemed without the provider's signing keys")
+		}
+
+		idp.Set(func(idp *oidctest.IdP) { idp.JWKSStatus = 0 })
+		requireStatus(t, checkAccount(t, p, account), pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_ACTIVE)
+		if grants := tokenCount(idp) - tokens; grants != 1 {
+			t.Errorf("refresh grants after the JWKS endpoint recovered = %d, want 1", grants)
+		}
+	})
 	t.Run("provider outage is UNAVAILABLE", func(t *testing.T) {
 		idp := newIdP(t)
 		p := newProvider(t, groupsSettings(idp))
