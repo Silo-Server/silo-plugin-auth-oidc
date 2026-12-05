@@ -102,14 +102,16 @@ func (p *Provider) TestConnection(ctx context.Context, req *pluginv1.AuthTestCon
 			matching++
 		}
 	}
-	// With HS256 allowed, a provider that only signs with the client secret
+	// A provider that signs with the client secret, when that is accepted,
 	// needs no public keys.
-	secretSigned := cfg.AllowHS256 && slices.Contains(advertised, "HS256")
+	secretSigned := slices.ContainsFunc(advertised, func(alg string) bool {
+		return oidc.SignedWithClientSecret(alg) && client.AcceptsAlgorithm(alg)
+	})
 	switch {
 	case len(advertised) > 0 && !acceptable:
 		message := fmt.Sprintf("The provider signs ID tokens with %s, which is not accepted.", strings.Join(advertised, ", "))
-		if slices.Contains(advertised, "HS256") {
-			message += " Configure a signing key at the provider, or turn on \"Allow HS256\"."
+		if slices.ContainsFunc(advertised, oidc.SignedWithClientSecret) {
+			message += " Configure a signing key at the provider, or turn on " + oidc.AllowHS256Setting + "."
 		}
 		run.fail(stepJWKS, "Signing keys load", message)
 		return run.response(), nil

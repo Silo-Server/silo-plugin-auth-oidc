@@ -8,6 +8,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -346,6 +347,15 @@ func newSigningKey(t testing.TB, alg jose.SignatureAlgorithm, serial int) *signi
 			t.Fatalf("generate Ed25519 key: %v", err)
 		}
 		key.private, key.public = private, public
+	case jose.MLDSA44, jose.MLDSA65, jose.MLDSA87:
+		params := map[jose.SignatureAlgorithm]mldsa.Parameters{
+			jose.MLDSA44: mldsa.MLDSA44(), jose.MLDSA65: mldsa.MLDSA65(), jose.MLDSA87: mldsa.MLDSA87(),
+		}[alg]
+		private, err := mldsa.GenerateKey(params)
+		if err != nil {
+			t.Fatalf("generate ML-DSA key: %v", err)
+		}
+		key.private, key.public = private, private.PublicKey()
 	default:
 		t.Fatalf("unsupported test algorithm %s", alg)
 	}

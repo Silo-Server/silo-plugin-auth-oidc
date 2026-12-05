@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"path"
 	"slices"
@@ -14,6 +15,7 @@ import (
 	publicconfig "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginsdk/config"
 	publicmanifest "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginsdk/manifest"
 
+	"github.com/Silo-Server/silo-plugin-auth-oidc/internal/oidc"
 	"github.com/Silo-Server/silo-plugin-auth-oidc/internal/provider"
 )
 
@@ -203,6 +205,34 @@ func TestManifestConnectionFieldsHaveSections(t *testing.T) {
 			if placed[field.GetKey()] != 1 {
 				t.Errorf("connection field %q is in %d form sections, want 1", field.GetKey(), placed[field.GetKey()])
 			}
+		}
+		return
+	}
+	t.Fatal("no connection config key")
+}
+
+// Refusals and the connection test tell admins where to turn HS256 on, so
+// that text has to match the field's label and form section.
+func TestManifestNamesTheHS256Setting(t *testing.T) {
+	m := loadManifest(t)
+	for _, schema := range m.GetGlobalConfigSchema() {
+		if schema.GetKey() != "connection" {
+			continue
+		}
+		form := schema.GetAdminForm()
+		var label, section string
+		for _, field := range form.GetFields() {
+			if field.GetKey() == "allow_hs256" {
+				label = field.GetLabel()
+			}
+		}
+		for _, s := range form.GetSections() {
+			if slices.Contains(s.GetFieldKeys(), "allow_hs256") {
+				section = s.GetTitle()
+			}
+		}
+		if got := fmt.Sprintf("%q under %s", label, section); got != oidc.AllowHS256Setting {
+			t.Errorf("manifest places allow_hs256 as %s; oidc.AllowHS256Setting says %s", got, oidc.AllowHS256Setting)
 		}
 		return
 	}

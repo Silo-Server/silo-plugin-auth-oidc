@@ -111,7 +111,7 @@ func TestTestConnectionFailures(t *testing.T) {
 			edit: func(idp *oidctest.IdP, _ settings) {
 				idp.Set(func(idp *oidctest.IdP) { idp.HS256 = true })
 			},
-			failStep: stepJWKS, message: "Allow HS256",
+			failStep: stepJWKS, message: `turn on "Allow HS256 ID tokens" under Advanced`,
 		},
 		{
 			name: "auth method not supported",

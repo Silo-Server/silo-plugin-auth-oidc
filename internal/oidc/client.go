@@ -9,6 +9,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
@@ -336,6 +337,8 @@ func keyTypeFits(key any, alg string) bool {
 		return false
 	case ed25519.PublicKey:
 		return alg == "EdDSA"
+	case *mldsa.PublicKey:
+		return k.Parameters().String() == alg
 	default:
 		return false
 	}
