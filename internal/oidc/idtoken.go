@@ -7,35 +7,13 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
 	jose "github.com/go-jose/go-jose/v4"
 )
-
-// asymmetricAlgorithms are always accepted for ID tokens.
-var asymmetricAlgorithms = []jose.SignatureAlgorithm{
-	jose.RS256, jose.RS384, jose.RS512,
-	jose.PS256, jose.PS384, jose.PS512,
-	jose.ES256, jose.ES384, jose.ES512,
-	jose.EdDSA,
-}
-
-// SupportedAlgorithms lists the signature algorithms the client accepts.
-func (c *Client) SupportedAlgorithms() []jose.SignatureAlgorithm {
-	algorithms := slices.Clone(asymmetricAlgorithms)
-	if c.settings.AllowHS256 {
-		algorithms = append(algorithms, jose.HS256)
-	}
-	return algorithms
-}
-
-// AcceptsAlgorithm reports whether ID tokens signed with alg are accepted.
-func (c *Client) AcceptsAlgorithm(alg string) bool {
-	return slices.Contains(c.SupportedAlgorithms(), jose.SignatureAlgorithm(alg))
-}
 
 // Expectations are the per-token checks on top of issuer, audience and time.
 type Expectations struct {
@@ -69,7 +47,7 @@ func (c *Client) VerifyIDToken(ctx context.Context, raw string, expect Expectati
 // UnverifiedClaims decodes a JWT payload without checking its signature. Use
 // it only for tokens this client verified earlier and stored.
 func UnverifiedClaims(raw string) (map[string]any, error) {
-	jws, err := jose.ParseSignedCompact(raw, append(slices.Clone(asymmetricAlgorithms), jose.HS256))
+	jws, err := jose.ParseSignedCompact(raw, knownAlgorithms)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidToken, err)
 	}
@@ -95,28 +73,45 @@ func (c *Client) verifySignedUserInfo(ctx context.Context, raw string) (map[stri
 }
 
 func (c *Client) verifySignature(ctx context.Context, raw string) ([]byte, error) {
-	jws, err := jose.ParseSignedCompact(raw, c.SupportedAlgorithms())
-	if err != nil {
+	if strings.Count(raw, ".") == 4 {
+		return nil, fmt.Errorf("%w: the token is encrypted (JWE), which the plugin does not support; turn off ID token and userinfo encryption at the provider", ErrInvalidToken)
+	}
+	jws, err := jose.ParseSignedCompact(raw, knownAlgorithms)
+	var unexpected *jose.ErrUnexpectedSignatureAlgorithm
+	switch {
+	case errors.As(err, &unexpected):
+		return nil, fmt.Errorf("%w: the provider signed with %q, which the plugin does not support; it accepts %s",
+			ErrInvalidToken, unexpected.Got, strings.Join(c.acceptedNames(), ", "))
+	case err != nil:
 		return nil, fmt.Errorf("%w: %v", ErrInvalidToken, err)
 	}
 	header := jws.Signatures[0].Header
-	algorithm := jose.SignatureAlgorithm(header.Algorithm)
-	if algorithm == jose.HS256 {
+	algorithm, ok := lookupAlgorithm(header.Algorithm)
+	if !ok {
+		// Unreachable: parsing allowed only known algorithms.
+		return nil, fmt.Errorf("%w: unexpected signature algorithm %q", ErrInvalidToken, header.Algorithm)
+	}
+	// The settings decide before the client secret is used as a key.
+	if algorithm.key == fromClientSecret && !c.accepts(algorithm) {
+		return nil, fmt.Errorf("%w: the provider signed with %s, which uses the client secret; configure a signing key at the provider, or turn on %s",
+			ErrInvalidToken, algorithm.name, AllowHS256Setting)
+	}
+	if algorithm.key == fromClientSecret {
 		payload, err := jws.Verify([]byte(c.settings.ClientSecret))
 		if err != nil {
-			return nil, fmt.Errorf("%w: HS256 signature: %v", ErrInvalidToken, err)
+			return nil, fmt.Errorf("%w: %s signature: %v", ErrInvalidToken, algorithm.name, err)
 		}
 		return payload, nil
 	}
 
-	set, candidates, err := c.verificationKeys(ctx, header.KeyID, string(algorithm), false)
+	set, candidates, err := c.verificationKeys(ctx, header.KeyID, string(algorithm.name), false)
 	if err != nil {
 		return nil, err
 	}
 	if len(candidates) == 0 {
 		// Unknown kid, or no key for the algorithm: the provider may have
 		// rotated its keys. Refetch once (rate limited) and retry.
-		set, candidates, err = c.verificationKeys(ctx, header.KeyID, string(algorithm), true)
+		set, candidates, err = c.verificationKeys(ctx, header.KeyID, string(algorithm.name), true)
 		if err != nil {
 			return nil, err
 		}
@@ -125,13 +120,13 @@ func (c *Client) verifySignature(ctx context.Context, raw string) ([]byte, error
 		// A key of a type the plugin cannot verify is the provider's setup,
 		// not a bad token, so it is reported like an unusable JWKS: the key
 		// the token names, or for a token without a kid, any such key.
-		if skipped, ok := set.skipped(header.KeyID, string(algorithm)); ok {
+		if skipped, ok := set.skipped(header.KeyID, string(algorithm.name)); ok {
 			return nil, fmt.Errorf("%w: the provider signed with %s, a key the plugin cannot use", ErrConfig, skipped)
 		}
 		if header.KeyID == "" && len(set.Skipped) > 0 {
-			return nil, fmt.Errorf("%w: no provider key the plugin can use for alg %s; the JWKS has %s", ErrConfig, algorithm, set.DescribeSkipped())
+			return nil, fmt.Errorf("%w: no provider key the plugin can use for alg %s; the JWKS has %s", ErrConfig, algorithm.name, set.DescribeSkipped())
 		}
-		return nil, fmt.Errorf("%w: no provider key matches kid %q and alg %s", ErrInvalidToken, header.KeyID, algorithm)
+		return nil, fmt.Errorf("%w: no provider key matches kid %q and alg %s", ErrInvalidToken, header.KeyID, algorithm.name)
 	}
 	var lastErr error
 	for _, key := range candidates {

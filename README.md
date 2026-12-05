@@ -35,8 +35,14 @@ role, and manages sessions. The plugin holds no Silo account logic.
   saved.
 - Validates the ID token: signature, `iss`, `aud` and `azp`, `exp`, `iat`,
   `nbf`, and `nonce`. It accepts RS256/384/512, PS256/384/512,
-  ES256/384/512, and EdDSA. HS256 (signed with the client secret) is refused
-  unless the operator turns on **Allow HS256 ID tokens**.
+  ES256/384/512, EdDSA, and the post-quantum ML-DSA-44/65/87 (FIPS 204, with
+  the JOSE identifiers of RFC 9964). HS256 (signed with the client secret) is
+  refused unless the operator turns on **Allow HS256 ID tokens** under
+  **Advanced**. The token's `alg` is checked against that list before any key
+  is used, and a JWKS key that names an `alg` verifies only that algorithm.
+  ML-DSA tokens are several kilobytes (ML-DSA-87 signatures alone are about
+  6 KB encoded); with **Sign out at the provider**, the ID token travels in
+  the sign-out URL, so a proxy in front of the provider must accept long URLs.
 - Caches discovery and signing keys in memory and refetches the keys when a
   token names an unknown key ID, at most once every 10 seconds. JWKS entries
   the plugin cannot parse, such as an Ed448 key or an RSA key above 8192 bits,
@@ -162,7 +168,7 @@ Silo accounts from the provider.
 | Provider | Issuer | Groups |
 |---|---|---|
 | Authelia | `https://auth.example` | Offers PAR; with `require_pushed_authorization_requests` on the client, set **Pushed authorization requests** to Always. Turn on the groups scope. Groups and email arrive only through userinfo. No logout endpoint. Refresh tokens need offline access and consent. The default refresh-token lifespan is 90 minutes, so most re-checks would find the token expired: add a custom lifespan under `identity_providers.oidc.lifespans.custom` with a longer `refresh_token`, set it as the client's `lifespan`, and enter the same value as **Refresh token lifetime**. Authelia does not report the lifetime. |
-| authentik | `https://auth.example/application/o/<slug>/` (trailing slash) | Sent with the `profile` scope. `email_verified` is always false. Set a signing key on the provider, or allow HS256. |
+| authentik | `https://auth.example/application/o/<slug>/` (trailing slash) | Sent with the `profile` scope. `email_verified` is always false. Set a signing key on the provider (RSA, ECDSA, Ed25519, or ML-DSA; the plugin cannot verify Ed448), or allow HS256. |
 | Pocket ID | `https://id.example` | Turn on the groups scope. Pocket ID offers PAR. v2.9.0 refuses the push when **Client authentication** is HTTP Basic (`client_secret_basic`), because its PAR endpoint ignores Basic credentials when the form carries `client_id`, which every push does. It answers with an error the connection test cannot tell apart from a refused test redirect URI, so the test passes as not confirmed. v2.19.3 accepts the push. To fix a refused sign-in, upgrade Pocket ID, or choose Form body (`client_secret_post`), or set **Pushed authorization requests** to Never. |
 | Keycloak | `https://kc.example/realms/<realm>` | Offers PAR; when the client's **Pushed Authorization Request Required** is on, set **Pushed authorization requests** to Always. Add a group membership mapper. Full paths such as `/silo-users` match `silo-users`. Keep `offline_access` among the client's optional scopes. Offline tokens report their lifetime only when the realm's **Offline Session Max Limited** is on; otherwise enter the realm's **Offline Session Idle** (`30d` by default) as **Refresh token lifetime**. Without it, Silo cannot tell a revoked token from an expired one, so a person removed at Keycloak keeps their Silo sessions and API keys until Silo's absolute age limit. With offline access on, Keycloak 26 does not reuse its browser session for the next sign-in and asks for the password again. For provider sign-out, add Silo's sign-in page to **Valid post logout redirect URIs**. |
 | Kanidm | `https://idm.example/oauth2/openid/<client>` | Turn on the groups scope and add it to the scope map. Groups arrive as `name@domain` and UUIDs; `silo-users` matches `silo-users@domain`. Leave offline access off: Kanidm refuses scopes missing from the scope map, and the refresh tokens it issues without `offline_access` are not kept, so sessions get Silo's absolute age limit. `preferred_username` is the SPN `name@domain`; Silo uses the part before the `@` (such as `bob`) as a new account's username. |
@@ -188,8 +194,21 @@ make build-all  # dist/plugin-<os>-<arch> for darwin/arm64, freebsd/amd64, freeb
 
 `internal/oidctest` runs an in-process OpenID provider over TLS for the tests.
 It covers the quirks listed above: userinfo-only claims, group claim shapes,
-key rotation, HS256, refresh token rotation, missing endpoints, and a PAR
-endpoint with single-use, expiring request URIs.
+key rotation, every accepted signature algorithm including HS256 and
+ML-DSA, refresh token rotation, missing endpoints, and a PAR endpoint with
+single-use, expiring request URIs.
+
+The ID token algorithms the plugin knows live in one table,
+`signatureAlgorithms` in `internal/oidc/algorithms.go`. Parsing, the accepted
+list, key selection, the connection test, and refusal messages all read it.
+To accept another algorithm that go-jose verifies with a key from the
+provider's JWKS, add its row; `TestEveryAlgorithmVerifies` then fails until
+`newSigningKey` in `internal/oidctest` can make a key for it and
+`keyTypeFits` in `internal/oidc/client.go` has a case for that key's type. An algorithm
+verified with the client secret, such as HS384 or HS512, needs more than a
+row: a longer minimum secret than HS256's 32 bytes, a label and description
+for the `allow_hs256` setting that name it (keep the key, or saved values are
+lost), and client-secret signing for it in the test provider.
 
 To try a build against a Silo server, upload the binary on the server's plugin
 page; Silo reads the manifest with `./plugin manifest`.

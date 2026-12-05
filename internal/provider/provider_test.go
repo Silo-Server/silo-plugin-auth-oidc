@@ -268,7 +268,8 @@ func TestAudienceListWithMatchingAZP(t *testing.T) {
 
 func TestSignatureAlgorithms(t *testing.T) {
 	for _, alg := range []jose.SignatureAlgorithm{
-		jose.RS256, jose.RS384, jose.RS512, jose.PS256, jose.PS512, jose.ES256, jose.ES384, jose.ES512, jose.EdDSA,
+		jose.RS256, jose.RS384, jose.RS512, jose.PS256, jose.PS384, jose.PS512, jose.ES256, jose.ES384, jose.ES512, jose.EdDSA,
+		jose.MLDSA44, jose.MLDSA65, jose.MLDSA87,
 	} {
 		t.Run(string(alg), func(t *testing.T) {
 			idp := newIdP(t, oidctest.WithAlgorithm(alg))
@@ -282,7 +283,8 @@ func TestHS256RefusedByDefault(t *testing.T) {
 	idp := newIdP(t)
 	idp.Set(func(idp *oidctest.IdP) { idp.HS256 = true })
 	p := newProvider(t, baseSettings(idp))
-	requireDenial(t, signIn(t, p, idp, "alice").account, pluginv1.AuthDenial_AUTH_DENIAL_INVALID_CREDENTIALS, "id_token")
+	requireDenial(t, signIn(t, p, idp, "alice").account, pluginv1.AuthDenial_AUTH_DENIAL_INVALID_CREDENTIALS,
+		`id_token: invalid token: the provider signed with HS256, which uses the client secret; configure a signing key at the provider, or turn on "Allow HS256 ID tokens" under Advanced`)
 
 	cfg := baseSettings(idp)
 	cfg.connection["allow_hs256"] = true
