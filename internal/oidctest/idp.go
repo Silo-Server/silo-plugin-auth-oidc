@@ -151,6 +151,12 @@ type IdP struct {
 	AuthMethod string
 	// HS256 signs ID tokens with the client secret.
 	HS256 bool
+	// ExtraJWKS adds raw entries to the JWKS before the signing keys, such as
+	// a key of a type the client does not support.
+	ExtraJWKS []json.RawMessage
+	// HideSigningKeys leaves the signing keys out of the JWKS, so it holds
+	// only ExtraJWKS.
+	HideSigningKeys bool
 	// CheckRedirectAsClient answers an authorization_code grant whose
 	// redirect_uri is not registered with invalid_client before looking at the
 	// code, as authentik does.
@@ -387,12 +393,18 @@ func (idp *IdP) handleJWKS(w http.ResponseWriter, r *http.Request) {
 	}
 	idp.mu.Lock()
 	idp.JWKSFetches++
-	set := jose.JSONWebKeySet{}
+	keys := make([]any, 0, len(idp.ExtraJWKS)+len(idp.keys))
+	for _, extra := range idp.ExtraJWKS {
+		keys = append(keys, extra)
+	}
 	for _, key := range idp.keys {
-		set.Keys = append(set.Keys, jose.JSONWebKey{Key: key.public, KeyID: key.kid, Algorithm: string(key.alg), Use: "sig"})
+		if idp.HideSigningKeys {
+			break
+		}
+		keys = append(keys, jose.JSONWebKey{Key: key.public, KeyID: key.kid, Algorithm: string(key.alg), Use: "sig"})
 	}
 	idp.mu.Unlock()
-	writeJSON(w, http.StatusOK, set)
+	writeJSON(w, http.StatusOK, map[string]any{"keys": keys})
 }
 
 // handleAuthorize logs in the user named by the test-only "test_user"

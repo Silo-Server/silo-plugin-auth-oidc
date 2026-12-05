@@ -111,10 +111,14 @@ func (p *Provider) TestConnection(ctx context.Context, req *pluginv1.AuthTestCon
 		run.fail(stepJWKS, "Signing keys load", message)
 		return run.response(), nil
 	case usable == 0 && !secretSigned:
-		run.fail(stepJWKS, "Signing keys load", "The JWKS has no public signing keys.")
+		message := "The JWKS has no public signing keys."
+		if described := keys.DescribeSkipped(); described != "" {
+			message = "The JWKS has no public signing keys the plugin can use. Skipped " + described + "."
+		}
+		run.fail(stepJWKS, "Signing keys load", message)
 		return run.response(), nil
 	}
-	run.pass(stepJWKS, "Signing keys load", fmt.Sprintf("%d signing key(s); ID token algorithms: %s.", usable, listOrUnknown(advertised)))
+	run.pass(stepJWKS, "Signing keys load", fmt.Sprintf("%d signing key(s); ID token algorithms: %s.", usable, listOrUnknown(advertised))+skippedKeysNote(keys))
 
 	methods := doc.TokenEndpointAuthMethodsSupported
 	if len(methods) == 0 {
@@ -296,6 +300,17 @@ func (r *testRun) response() *pluginv1.AuthTestConnectionResponse {
 		ok = ok && step.GetOk()
 	}
 	return &pluginv1.AuthTestConnectionResponse{Steps: r.steps, Ok: ok}
+}
+
+// skippedKeysNote names the JWKS entries the plugin could not parse, or is
+// empty when there are none. Discovery does not say which key signs Silo's
+// tokens, so the note says what happens if it is one of these.
+func skippedKeysNote(keys *oidc.KeySet) string {
+	described := keys.DescribeSkipped()
+	if described == "" {
+		return ""
+	}
+	return " Skipped " + described + ". If the provider signs Silo's ID tokens with one of them, sign-in fails."
 }
 
 func listOrUnknown(values []string) string {

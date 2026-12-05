@@ -69,7 +69,7 @@ func (c *Client) VerifyIDToken(ctx context.Context, raw string, expect Expectati
 // UnverifiedClaims decodes a JWT payload without checking its signature. Use
 // it only for tokens this client verified earlier and stored.
 func UnverifiedClaims(raw string) (map[string]any, error) {
-	jws, err := jose.ParseSigned(raw, append(slices.Clone(asymmetricAlgorithms), jose.HS256))
+	jws, err := jose.ParseSignedCompact(raw, append(slices.Clone(asymmetricAlgorithms), jose.HS256))
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidToken, err)
 	}
@@ -95,12 +95,9 @@ func (c *Client) verifySignedUserInfo(ctx context.Context, raw string) (map[stri
 }
 
 func (c *Client) verifySignature(ctx context.Context, raw string) ([]byte, error) {
-	jws, err := jose.ParseSigned(raw, c.SupportedAlgorithms())
+	jws, err := jose.ParseSignedCompact(raw, c.SupportedAlgorithms())
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidToken, err)
-	}
-	if len(jws.Signatures) != 1 {
-		return nil, fmt.Errorf("%w: expected one signature, got %d", ErrInvalidToken, len(jws.Signatures))
 	}
 	header := jws.Signatures[0].Header
 	algorithm := jose.SignatureAlgorithm(header.Algorithm)
@@ -112,19 +109,28 @@ func (c *Client) verifySignature(ctx context.Context, raw string) ([]byte, error
 		return payload, nil
 	}
 
-	candidates, err := c.verificationKeys(ctx, header.KeyID, string(algorithm), false)
+	set, candidates, err := c.verificationKeys(ctx, header.KeyID, string(algorithm), false)
 	if err != nil {
 		return nil, err
 	}
 	if len(candidates) == 0 {
 		// Unknown kid, or no key for the algorithm: the provider may have
 		// rotated its keys. Refetch once (rate limited) and retry.
-		candidates, err = c.verificationKeys(ctx, header.KeyID, string(algorithm), true)
+		set, candidates, err = c.verificationKeys(ctx, header.KeyID, string(algorithm), true)
 		if err != nil {
 			return nil, err
 		}
 	}
 	if len(candidates) == 0 {
+		// A key of a type the plugin cannot verify is the provider's setup,
+		// not a bad token, so it is reported like an unusable JWKS: the key
+		// the token names, or for a token without a kid, any such key.
+		if skipped, ok := set.skipped(header.KeyID); ok {
+			return nil, fmt.Errorf("%w: the provider signed with %s, a key the plugin cannot use", ErrConfig, skipped)
+		}
+		if header.KeyID == "" && len(set.Skipped) > 0 {
+			return nil, fmt.Errorf("%w: no provider key the plugin can use for alg %s; the JWKS has %s", ErrConfig, algorithm, describeSkipped(set.Skipped))
+		}
 		return nil, fmt.Errorf("%w: no provider key matches kid %q and alg %s", ErrInvalidToken, header.KeyID, algorithm)
 	}
 	var lastErr error
@@ -138,10 +144,10 @@ func (c *Client) verifySignature(ctx context.Context, raw string) ([]byte, error
 	return nil, fmt.Errorf("%w: signature: %v", ErrInvalidToken, lastErr)
 }
 
-func (c *Client) verificationKeys(ctx context.Context, kid, algorithm string, force bool) ([]jose.JSONWebKey, error) {
+func (c *Client) verificationKeys(ctx context.Context, kid, algorithm string, force bool) (*KeySet, []jose.JSONWebKey, error) {
 	set, err := c.JWKS(ctx, force)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var keys []jose.JSONWebKey
 	for _, key := range set.Keys {
@@ -159,7 +165,25 @@ func (c *Client) verificationKeys(ctx context.Context, kid, algorithm string, fo
 		}
 		keys = append(keys, key)
 	}
-	return keys, nil
+	return set, keys, nil
+}
+
+// describeSkipped names JWKS entries the client could not parse, for messages.
+func describeSkipped(skipped []SkippedKey) string {
+	names := make([]string, len(skipped))
+	for i, key := range skipped {
+		names[i] = key.String()
+	}
+	return fmt.Sprintf("%d key(s) the plugin cannot use: %s", len(skipped), strings.Join(names, ", "))
+}
+
+// DescribeSkipped names the entries of a JWKS the client could not parse, or
+// returns "" when there are none.
+func (s *KeySet) DescribeSkipped() string {
+	if len(s.Skipped) == 0 {
+		return ""
+	}
+	return describeSkipped(s.Skipped)
 }
 
 func (c *Client) checkClaims(claims map[string]any, expect Expectations) error {
