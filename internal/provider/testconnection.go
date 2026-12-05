@@ -93,16 +93,13 @@ func (p *Provider) TestConnection(ctx context.Context, req *pluginv1.AuthTestCon
 	}
 	advertised := doc.IDTokenSigningAlgValuesSupported
 	acceptable := slices.ContainsFunc(advertised, client.AcceptsAlgorithm)
-	// A key that names its algorithm can verify only that one, so count the
-	// keys that can verify an advertised algorithm the plugin accepts. A key
-	// without alg might, so it counts.
+	// Count the signing keys, and those that sign-in could pick for an
+	// advertised algorithm the plugin accepts.
 	usable, matching := 0, 0
-	for _, key := range keys.Keys {
-		if key.Valid() && key.IsPublic() && (key.Use == "" || key.Use == "sig") {
-			usable++
-			if key.Algorithm == "" || (slices.Contains(advertised, key.Algorithm) && client.AcceptsAlgorithm(key.Algorithm)) {
-				matching++
-			}
+	for _, key := range keys.SigningKeys() {
+		usable++
+		if slices.ContainsFunc(advertised, func(alg string) bool { return client.AcceptsAlgorithm(alg) && oidc.CanVerify(key, alg) }) {
+			matching++
 		}
 	}
 	// With HS256 allowed, a provider that only signs with the client secret

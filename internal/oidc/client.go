@@ -288,6 +288,24 @@ func verifiesSignatures(key jose.JSONWebKey) bool {
 	return key.Valid() && key.IsPublic() && (key.Use == "" || key.Use == "sig")
 }
 
+// SigningKeys returns the parsed keys that can verify signatures.
+func (s *KeySet) SigningKeys() []jose.JSONWebKey {
+	var keys []jose.JSONWebKey
+	for _, key := range s.Keys {
+		if verifiesSignatures(key) {
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
+
+// CanVerify reports whether key can verify a signature made with alg. Sign-in
+// and the connection test both use it to pick keys. A key that names its
+// algorithm verifies only that one; a key without alg is tried for any.
+func CanVerify(key jose.JSONWebKey, alg string) bool {
+	return verifiesSignatures(key) && (key.Algorithm == "" || key.Algorithm == alg)
+}
+
 // rawKeySet is a JWKS before its entries are parsed one at a time.
 type rawKeySet struct {
 	Keys []json.RawMessage `json:"keys"`

@@ -151,10 +151,7 @@ func (c *Client) verificationKeys(ctx context.Context, kid, algorithm string, fo
 	}
 	var keys []jose.JSONWebKey
 	for _, key := range set.Keys {
-		if kid != "" && key.KeyID != kid {
-			continue
-		}
-		if !verifiesSignatures(key) || (key.Algorithm != "" && key.Algorithm != algorithm) {
+		if (kid != "" && key.KeyID != kid) || !CanVerify(key, algorithm) {
 			continue
 		}
 		keys = append(keys, key)
