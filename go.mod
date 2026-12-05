@@ -1,10 +1,10 @@
 module github.com/Silo-Server/silo-plugin-auth-oidc
 
-go 1.26.0
+go 1.27.4
 
 require (
 	github.com/Silo-Server/silo-plugin-sdk v0.39.0
-	github.com/go-jose/go-jose/v4 v4.1.5
+	github.com/go-jose/go-jose/v4 v4.1.9
 	google.golang.org/grpc v1.83.2
 	google.golang.org/protobuf v1.36.11
 )

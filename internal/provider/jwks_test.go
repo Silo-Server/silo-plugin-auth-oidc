@@ -1,0 +1,158 @@
+package provider
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	jose "github.com/go-jose/go-jose/v4"
+
+	"github.com/Silo-Server/silo-plugin-auth-oidc/internal/oidc"
+	"github.com/Silo-Server/silo-plugin-auth-oidc/internal/oidctest"
+)
+
+// ed448Entry is an Ed448 key, as authentik publishes for an Ed448 signing key.
+// go-jose does not support Ed448.
+func ed448Entry() json.RawMessage {
+	x := base64.RawURLEncoding.EncodeToString(make([]byte, 57))
+	return json.RawMessage(`{"kty":"OKP","crv":"Ed448","kid":"ed448-key","use":"sig","x":"` + x + `"}`)
+}
+
+// rsa16384Entry is an RSA key above the plugin's 8192-bit modulus limit.
+func rsa16384Entry() json.RawMessage {
+	modulus := make([]byte, 2048)
+	modulus[0], modulus[len(modulus)-1] = 0x80, 1
+	n := base64.RawURLEncoding.EncodeToString(modulus)
+	return json.RawMessage(`{"kty":"RSA","kid":"rsa-16384","use":"sig","n":"` + n + `","e":"AQAB"}`)
+}
+
+func TestSignInSkipsJWKSEntriesThePluginCannotUse(t *testing.T) {
+	for name, entry := range map[string]json.RawMessage{
+		"Ed448":     ed448Entry(),
+		"RSA 16384": rsa16384Entry(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			idp := newIdP(t)
+			idp.Set(func(idp *oidctest.IdP) { idp.ExtraJWKS = []json.RawMessage{entry} })
+			p := newProvider(t, baseSettings(idp))
+			requireAccount(t, signIn(t, p, idp, "alice").account)
+		})
+	}
+}
+
+func TestTokenFromSkippedKeyNamesTheKey(t *testing.T) {
+	idp := newIdP(t)
+	idp.Set(func(idp *oidctest.IdP) { idp.ExtraJWKS = []json.RawMessage{ed448Entry()} })
+	p := newProvider(t, baseSettings(idp))
+	client, _, err := p.clientForTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An Ed25519 signature under the Ed448 entry's kid stands in for a token
+	// the provider signed with that key.
+	_, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.EdDSA, Key: jose.JSONWebKey{Key: private, KeyID: "ed448-key"}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	payload, err := json.Marshal(map[string]any{
+		"iss": idp.Issuer, "sub": "alice-sub", "aud": idp.ClientID,
+		"exp": now.Add(5 * time.Minute).Unix(), "iat": now.Unix(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	object, err := signer.Sign(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := object.CompactSerialize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The provider's setup, not the token, is at fault, so it is a
+	// configuration error: sign-in reports the provider as unavailable.
+	_, err = client.VerifyIDToken(context.Background(), token, oidc.Expectations{})
+	if !errors.Is(err, oidc.ErrConfig) || !strings.Contains(err.Error(), `kid "ed448-key" (OKP Ed448), a key the plugin cannot use`) {
+		t.Fatalf("err = %v, want a configuration error naming the skipped key", err)
+	}
+
+	// A provider with one key may leave kid out of its tokens.
+	signer, err = jose.NewSigner(jose.SigningKey{Algorithm: jose.EdDSA, Key: private}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if object, err = signer.Sign(payload); err != nil {
+		t.Fatal(err)
+	}
+	if token, err = object.CompactSerialize(); err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.VerifyIDToken(context.Background(), token, oidc.Expectations{})
+	if !errors.Is(err, oidc.ErrConfig) || !strings.Contains(err.Error(), `kid "ed448-key" (OKP Ed448)`) {
+		t.Fatalf("token without kid: err = %v, want a configuration error naming the skipped key", err)
+	}
+}
+
+func TestTestConnectionNamesSkippedKeys(t *testing.T) {
+	idp := newIdP(t)
+	idp.Set(func(idp *oidctest.IdP) { idp.ExtraJWKS = []json.RawMessage{ed448Entry(), rsa16384Entry()} })
+	resp := runTest(t, New(nil), baseSettings(idp))
+	if !resp.GetOk() {
+		t.Fatalf("connection test failed: %+v", resp.GetSteps())
+	}
+	message := stepsByID(resp)[stepJWKS].GetMessage()
+	for _, want := range []string{"1 signing key(s)", "Skipped 2 key(s) the plugin cannot use", `kid "ed448-key" (OKP Ed448)`, `kid "rsa-16384" (RSA)`, "sign-in fails"} {
+		if !strings.Contains(message, want) {
+			t.Errorf("jwks message = %q, want it to contain %q", message, want)
+		}
+	}
+
+	// With only keys it cannot use, the step fails and still names them.
+	idp.Set(func(idp *oidctest.IdP) { idp.HideSigningKeys = true })
+	resp = runTest(t, New(nil), baseSettings(idp))
+	step := stepsByID(resp)[stepJWKS]
+	if resp.GetOk() || step.GetOk() || !strings.Contains(step.GetMessage(), "no public signing keys the plugin can use") || !strings.Contains(step.GetMessage(), `kid "ed448-key" (OKP Ed448)`) {
+		t.Fatalf("jwks step = %v %q, want a failure naming the skipped keys", step.GetOk(), step.GetMessage())
+	}
+}
+
+// A provider that advertises EdDSA but publishes an Ed448 key the plugin
+// skips, beside an RSA key, fails every sign-in, so the test must fail too,
+// whether or not the RSA key names its alg.
+func TestTestConnectionNeedsAKeyForTheAdvertisedAlgorithm(t *testing.T) {
+	for _, omitAlg := range []bool{false, true} {
+		idp := newIdP(t)
+		idp.Set(func(idp *oidctest.IdP) {
+			idp.ExtraJWKS = []json.RawMessage{ed448Entry()}
+			idp.OmitKeyAlg = omitAlg
+			idp.MutateDiscovery = func(doc map[string]any) { doc["id_token_signing_alg_values_supported"] = []string{"EdDSA"} }
+		})
+		resp := runTest(t, New(nil), baseSettings(idp))
+		step := stepsByID(resp)[stepJWKS]
+		if resp.GetOk() || step.GetOk() || !strings.Contains(step.GetMessage(), "none of its signing keys the plugin can use is for that") ||
+			!strings.Contains(step.GetMessage(), `kid "ed448-key" (OKP Ed448)`) {
+			t.Fatalf("RSA key without alg = %v: jwks step = %v %q, want a failure naming the skipped Ed448 key", omitAlg, step.GetOk(), step.GetMessage())
+		}
+	}
+}
+
+// Keys published without alg, as Entra ID does, still sign people in.
+func TestSignInWithKeysWithoutAlg(t *testing.T) {
+	for _, alg := range []jose.SignatureAlgorithm{jose.RS256, jose.ES384, jose.EdDSA} {
+		idp := newIdP(t, oidctest.WithAlgorithm(alg))
+		idp.Set(func(idp *oidctest.IdP) { idp.OmitKeyAlg = true })
+		p := newProvider(t, baseSettings(idp))
+		requireAccount(t, signIn(t, p, idp, "alice").account)
+	}
+}

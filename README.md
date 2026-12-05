@@ -38,7 +38,13 @@ role, and manages sessions. The plugin holds no Silo account logic.
   ES256/384/512, and EdDSA. HS256 (signed with the client secret) is refused
   unless the operator turns on **Allow HS256 ID tokens**.
 - Caches discovery and signing keys in memory and refetches the keys when a
-  token names an unknown key ID, at most once every 10 seconds.
+  token names an unknown key ID, at most once every 10 seconds. JWKS entries
+  the plugin cannot parse, such as an Ed448 key or an RSA key above 8192 bits,
+  are skipped rather than failing the whole set. The connection test lists
+  skipped signing keys once the provider advertises an algorithm the plugin
+  accepts (it leaves out encryption keys). A token is refused with the skipped
+  key named when its `kid` points to that key, or when it has no `kid` and no
+  key the plugin parsed can verify it.
 - Always calls userinfo when the provider has an endpoint and merges it over
   the ID token claims, because Authelia 4.39 and Zitadel put profile, email,
   and group claims only there. Userinfo never overrides `iss`, `sub`, `tid`,

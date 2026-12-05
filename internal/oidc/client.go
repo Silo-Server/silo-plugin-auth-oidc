@@ -4,7 +4,12 @@
 package oidc
 
 import (
+	"cmp"
 	"context"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -39,6 +44,15 @@ const (
 
 // MinHS256SecretBytes is the smallest HMAC key go-jose accepts for HS256.
 const MinHS256SecretBytes = 32
+
+// maxRSAModulusBits keeps RSA signing keys up to 8192 bits usable. go-jose
+// v4.1.6 started refusing JWKS keys above 4096 bits, which earlier versions
+// of this plugin verified; the JWKS comes only from the configured issuer.
+const maxRSAModulusBits = 8192
+
+func init() {
+	jose.MaxRSAModulusBits = maxRSAModulusBits
+}
 
 // ErrUnavailable marks failures to reach the provider: network errors,
 // timeouts, and 5xx answers. Callers treat them as transient.
@@ -234,8 +248,138 @@ type Client struct {
 	mu         sync.Mutex
 	doc        *Discovery
 	docFetched time.Time
-	keys       *jose.JSONWebKeySet
+	keys       *KeySet
 	keysForced time.Time
+}
+
+// KeySet is the provider's JWKS. Keys holds the keys the client can use, and
+// Skipped describes the entries it could not parse: a key type, curve, or size
+// it does not support, or a malformed entry. RFC 7517 section 5 says to ignore
+// such entries, so one key the client cannot use never hides the ones it can.
+type KeySet struct {
+	Keys    []jose.JSONWebKey
+	Skipped []SkippedKey
+}
+
+// SkippedKey names a JWKS entry the client ignored. It holds no key material.
+type SkippedKey struct {
+	KeyID string
+	// Type is the entry's kty, followed by its crv or alg when present.
+	Type string
+	// Algorithm is the entry's alg, when it names one.
+	Algorithm string
+}
+
+func (k SkippedKey) String() string {
+	return fmt.Sprintf("kid %q (%s)", k.KeyID, k.Type)
+}
+
+// skipped returns the entry under kid that the client could not parse and
+// that could have made alg, when no key it did parse under that kid can verify
+// alg, so a refusal can name the key the provider signed with instead of
+// reporting an unknown one.
+func (s *KeySet) skipped(kid, alg string) (SkippedKey, bool) {
+	if kid == "" || slices.ContainsFunc(s.Keys, func(key jose.JSONWebKey) bool { return key.KeyID == kid && CanVerify(key, alg) }) {
+		return SkippedKey{}, false
+	}
+	i := slices.IndexFunc(s.Skipped, func(key SkippedKey) bool {
+		return key.KeyID == kid && (key.Algorithm == "" || key.Algorithm == alg)
+	})
+	if i < 0 {
+		return SkippedKey{}, false
+	}
+	return s.Skipped[i], true
+}
+
+// verifiesSignatures reports whether a parsed JWKS key can verify a
+// signature: a valid public key meant for signatures.
+func verifiesSignatures(key jose.JSONWebKey) bool {
+	return key.Valid() && key.IsPublic() && (key.Use == "" || key.Use == "sig")
+}
+
+// SigningKeys returns the parsed keys that can verify signatures.
+func (s *KeySet) SigningKeys() []jose.JSONWebKey {
+	var keys []jose.JSONWebKey
+	for _, key := range s.Keys {
+		if verifiesSignatures(key) {
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
+
+// CanVerify reports whether key can verify a signature made with alg. Sign-in
+// and the connection test both use it to pick keys. The key's type has to fit
+// alg, and a key that names its algorithm verifies only that one.
+func CanVerify(key jose.JSONWebKey, alg string) bool {
+	if !verifiesSignatures(key) || (key.Algorithm != "" && key.Algorithm != alg) {
+		return false
+	}
+	return keyTypeFits(key.Key, alg)
+}
+
+// keyTypeFits reports whether a public key of this type can verify alg, as
+// go-jose's verifiers require. A new algorithm needs a case here.
+func keyTypeFits(key any, alg string) bool {
+	switch k := key.(type) {
+	case *rsa.PublicKey:
+		return strings.HasPrefix(alg, "RS") || strings.HasPrefix(alg, "PS")
+	case *ecdsa.PublicKey:
+		switch alg {
+		case "ES256":
+			return k.Curve == elliptic.P256()
+		case "ES384":
+			return k.Curve == elliptic.P384()
+		case "ES512":
+			return k.Curve == elliptic.P521()
+		}
+		return false
+	case ed25519.PublicKey:
+		return alg == "EdDSA"
+	default:
+		return false
+	}
+}
+
+// rawKeySet is a JWKS before its entries are parsed one at a time.
+type rawKeySet struct {
+	Keys []json.RawMessage `json:"keys"`
+}
+
+func (raw rawKeySet) parse() KeySet {
+	var set KeySet
+	for _, entry := range raw.Keys {
+		var key jose.JSONWebKey
+		if err := json.Unmarshal(entry, &key); err != nil {
+			// Encryption keys are never used to verify, so one the client
+			// cannot parse is not worth reporting.
+			if skipped, use := describeKey(entry); use != "enc" {
+				set.Skipped = append(set.Skipped, skipped)
+			}
+			continue
+		}
+		set.Keys = append(set.Keys, key)
+	}
+	return set
+}
+
+// describeKey names an entry the client could not parse and returns its use.
+func describeKey(entry json.RawMessage) (SkippedKey, string) {
+	var fields struct {
+		KeyID     string `json:"kid"`
+		KeyType   string `json:"kty"`
+		Curve     string `json:"crv"`
+		Algorithm string `json:"alg"`
+		Use       string `json:"use"`
+	}
+	_ = json.Unmarshal(entry, &fields)
+	parts := []string{cmp.Or(fields.KeyType, "no kty")}
+	for _, part := range []string{fields.Curve, fields.Algorithm} {
+		if part != "" {
+			parts = append(parts, part)
+		}
+	}
+	return SkippedKey{KeyID: fields.KeyID, Type: strings.Join(parts, " "), Algorithm: fields.Algorithm}, fields.Use
 }
 
 // NewClient validates settings and builds a client. It does no network I/O.
@@ -381,7 +525,7 @@ func ValidateDiscovery(doc *Discovery, issuer string) error {
 // JWKS returns the provider's signing keys. With force set it refetches them,
 // at most once per minimum refresh interval, so tokens with made-up key IDs
 // cannot make the plugin hammer the provider.
-func (c *Client) JWKS(ctx context.Context, force bool) (*jose.JSONWebKeySet, error) {
+func (c *Client) JWKS(ctx context.Context, force bool) (*KeySet, error) {
 	c.mu.Lock()
 	cached := c.keys
 	if cached != nil {
@@ -396,10 +540,11 @@ func (c *Client) JWKS(ctx context.Context, force bool) (*jose.JSONWebKeySet, err
 	if err != nil {
 		return nil, err
 	}
-	var set jose.JSONWebKeySet
-	if err := c.getJSON(ctx, doc.JWKSURI, &set); err != nil {
+	var raw rawKeySet
+	if err := c.getJSON(ctx, doc.JWKSURI, &raw); err != nil {
 		return nil, fmt.Errorf("jwks: %w", err)
 	}
+	set := raw.parse()
 	c.mu.Lock()
 	c.keys = &set
 	c.mu.Unlock()
