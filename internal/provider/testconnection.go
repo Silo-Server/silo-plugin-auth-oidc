@@ -91,14 +91,20 @@ func (p *Provider) TestConnection(ctx context.Context, req *pluginv1.AuthTestCon
 		run.fail(stepJWKS, "Signing keys load", err.Error())
 		return run.response(), nil
 	}
-	usable := 0
+	advertised := doc.IDTokenSigningAlgValuesSupported
+	acceptable := slices.ContainsFunc(advertised, client.AcceptsAlgorithm)
+	// A key that names its algorithm can verify only that one, so count the
+	// keys that can verify an advertised algorithm the plugin accepts. A key
+	// without alg might, so it counts.
+	usable, matching := 0, 0
 	for _, key := range keys.Keys {
 		if key.Valid() && key.IsPublic() && (key.Use == "" || key.Use == "sig") {
 			usable++
+			if key.Algorithm == "" || (slices.Contains(advertised, key.Algorithm) && client.AcceptsAlgorithm(key.Algorithm)) {
+				matching++
+			}
 		}
 	}
-	advertised := doc.IDTokenSigningAlgValuesSupported
-	acceptable := slices.ContainsFunc(advertised, client.AcceptsAlgorithm)
 	// With HS256 allowed, a provider that only signs with the client secret
 	// needs no public keys.
 	secretSigned := cfg.AllowHS256 && slices.Contains(advertised, "HS256")
@@ -114,6 +120,13 @@ func (p *Provider) TestConnection(ctx context.Context, req *pluginv1.AuthTestCon
 		message := "The JWKS has no public signing keys."
 		if described := keys.DescribeSkipped(); described != "" {
 			message = "The JWKS has no public signing keys the plugin can use. Skipped " + described + "."
+		}
+		run.fail(stepJWKS, "Signing keys load", message)
+		return run.response(), nil
+	case len(advertised) > 0 && usable > 0 && matching == 0 && !secretSigned:
+		message := fmt.Sprintf("The provider signs ID tokens with %s, but none of its signing keys the plugin can use is for that.", strings.Join(advertised, ", "))
+		if described := keys.DescribeSkipped(); described != "" {
+			message += " Skipped " + described + "."
 		}
 		run.fail(stepJWKS, "Signing keys load", message)
 		return run.response(), nil

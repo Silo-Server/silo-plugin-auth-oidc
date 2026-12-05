@@ -126,3 +126,19 @@ func TestTestConnectionNamesSkippedKeys(t *testing.T) {
 		t.Fatalf("jwks step = %v %q, want a failure naming the skipped keys", step.GetOk(), step.GetMessage())
 	}
 }
+
+// A provider that advertises EdDSA but publishes an Ed448 key the plugin
+// skips, beside an RS256 key, fails every sign-in, so the test must fail too.
+func TestTestConnectionNeedsAKeyForTheAdvertisedAlgorithm(t *testing.T) {
+	idp := newIdP(t)
+	idp.Set(func(idp *oidctest.IdP) {
+		idp.ExtraJWKS = []json.RawMessage{ed448Entry()}
+		idp.MutateDiscovery = func(doc map[string]any) { doc["id_token_signing_alg_values_supported"] = []string{"EdDSA"} }
+	})
+	resp := runTest(t, New(nil), baseSettings(idp))
+	step := stepsByID(resp)[stepJWKS]
+	if resp.GetOk() || step.GetOk() || !strings.Contains(step.GetMessage(), "none of its signing keys the plugin can use is for that") ||
+		!strings.Contains(step.GetMessage(), `kid "ed448-key" (OKP Ed448)`) {
+		t.Fatalf("jwks step = %v %q, want a failure naming the skipped Ed448 key", step.GetOk(), step.GetMessage())
+	}
+}

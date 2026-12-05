@@ -129,7 +129,7 @@ func (c *Client) verifySignature(ctx context.Context, raw string) ([]byte, error
 			return nil, fmt.Errorf("%w: the provider signed with %s, a key the plugin cannot use", ErrConfig, skipped)
 		}
 		if header.KeyID == "" && len(set.Skipped) > 0 {
-			return nil, fmt.Errorf("%w: no provider key the plugin can use for alg %s; the JWKS has %s", ErrConfig, algorithm, describeSkipped(set.Skipped))
+			return nil, fmt.Errorf("%w: no provider key the plugin can use for alg %s; the JWKS has %s", ErrConfig, algorithm, set.DescribeSkipped())
 		}
 		return nil, fmt.Errorf("%w: no provider key matches kid %q and alg %s", ErrInvalidToken, header.KeyID, algorithm)
 	}
@@ -168,22 +168,17 @@ func (c *Client) verificationKeys(ctx context.Context, kid, algorithm string, fo
 	return set, keys, nil
 }
 
-// describeSkipped names JWKS entries the client could not parse, for messages.
-func describeSkipped(skipped []SkippedKey) string {
-	names := make([]string, len(skipped))
-	for i, key := range skipped {
-		names[i] = key.String()
-	}
-	return fmt.Sprintf("%d key(s) the plugin cannot use: %s", len(skipped), strings.Join(names, ", "))
-}
-
 // DescribeSkipped names the entries of a JWKS the client could not parse, or
 // returns "" when there are none.
 func (s *KeySet) DescribeSkipped() string {
 	if len(s.Skipped) == 0 {
 		return ""
 	}
-	return describeSkipped(s.Skipped)
+	names := make([]string, len(s.Skipped))
+	for i, key := range s.Skipped {
+		names[i] = key.String()
+	}
+	return fmt.Sprintf("%d key(s) the plugin cannot use: %s", len(s.Skipped), strings.Join(names, ", "))
 }
 
 func (c *Client) checkClaims(claims map[string]any, expect Expectations) error {
