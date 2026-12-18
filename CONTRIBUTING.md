@@ -7,10 +7,19 @@ plugin-specific workflow.
 
 ## Before you start
 
-Open an [issue](https://github.com/Silo-Server/silo-plugin-auth-oidc/issues)
-before changing token validation, claim mapping, group rules, configuration
-keys, or the advertised capabilities. This repository owns the OpenID Connect
-protocol side of sign-in; the plugin contract belongs in
+We accept pull requests from maintainers and eligible contributors. Contributors
+need a previous pull request merged in a Silo repository or a maintainer’s
+invitation.
+
+Bug fixes do not require a new issue. Describe the problem and how you verified
+the fix in the pull request. Link an existing issue if one covers the bug.
+
+For work beyond a bug fix, coordinate with maintainers before changing token
+validation, claim mapping, group rules, configuration keys, or the advertised
+capabilities.
+
+This repository owns the OpenID Connect protocol side of sign-in; the plugin
+contract belongs in
 [`silo-plugin-sdk`](https://github.com/Silo-Server/silo-plugin-sdk), and
 accounts, linking, roles, and sessions belong in
 [`silo-server`](https://github.com/Silo-Server/silo-server).
