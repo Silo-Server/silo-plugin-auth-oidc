@@ -77,6 +77,8 @@ role, and manages sessions. The plugin holds no Silo account logic.
 - Answers Silo's account re-checks by redeeming the stored refresh token,
   then re-applies the group rules. It keeps a refresh token only when
   **Request offline access** is on and the provider granted `offline_access`.
+  Microsoft Entra ID never lists that scope in its answer, so there the
+  refresh token itself counts as the grant.
   Without one, or once a refresh token is past its lifetime, it reports that
   it cannot check, and Silo gives the sessions an absolute age limit instead.
 - Treats a refused refresh token as a revocation only while the token is
@@ -110,11 +112,11 @@ certificate authority, paste the CA certificate into **Custom CA certificate**.
    under **Access rules**.
 5. To let Silo re-check accounts at the provider, turn on **Request offline
    access**. Silo keeps the refresh token only when the provider grants
-   `offline_access`. Some providers (Keycloak, Kanidm) also issue refresh
-   tokens without it, but those end with the browser session, and the
-   provider's refusal would sign the person out of Silo. Without offline
-   access, Silo does not re-check accounts and gives their sessions an
-   absolute age limit.
+   `offline_access` (for Microsoft Entra ID, see the provider table). Some
+   providers (Keycloak, Kanidm) also issue refresh tokens without it, but
+   those end with the browser session, and the provider's refusal would sign
+   the person out of Silo. Without offline access, Silo does not re-check
+   accounts and gives their sessions an absolute age limit.
 6. Make the provider's refresh-token lifetime longer than Silo's re-check
    interval (12 hours by default) plus about an hour. Silo re-checks an
    account when its session refreshes, and an hourly task re-checks accounts
@@ -174,7 +176,7 @@ Silo accounts from the provider.
 | Kanidm | `https://idm.example/oauth2/openid/<client>` | Turn on the groups scope and add it to the scope map. Groups arrive as `name@domain` and UUIDs; `silo-users` matches `silo-users@domain`. Leave offline access off: Kanidm refuses scopes missing from the scope map, and the refresh tokens it issues without `offline_access` are not kept, so sessions get Silo's absolute age limit. `preferred_username` is the SPN `name@domain`; Silo uses the part before the `@` (such as `bob`) as a new account's username. |
 | Zitadel | `https://zitadel.example` | Does not offer PAR, so sign-in uses the browser URL. Add scope `urn:zitadel:iam:org:projects:roles` and set the groups claim to `urn:zitadel:iam:org:project:roles`; role keys are the groups. Zitadel reports no refresh-token lifetime: enter its **Refresh Token Idle Expiration** (30 days by default) as **Refresh token lifetime** and its **Refresh Token Expiration** (90 days by default) as **Refresh token absolute lifetime**. The latter counts from sign-in however often the token rotates; without it, people are signed out of Silo when it ends. For provider sign-out, add Silo's sign-in page to the application's **Post Logout URIs**. |
 | Tinyauth | `https://tinyauth.example` | Turn on the groups scope; groups come from its LDAP backend. No logout endpoint. `sub` is derived from the username, so renaming a user in the directory disconnects their Silo account. |
-| Microsoft Entra ID | `https://login.microsoftonline.com/<tenant id>/v2.0` | Group object IDs. Single-tenant issuers only. |
+| Microsoft Entra ID | `https://login.microsoftonline.com/<tenant id>/v2.0` | Group object IDs. Single-tenant issuers only. For re-checks, turn on **Request offline access**. This works for issuers on Microsoft's global, US Government and China sign-in hosts. Entra reports no refresh-token lifetime: enter `90d` as **Refresh token lifetime**. With that field blank, a person disabled at Entra keeps their Silo sessions until Silo's absolute age limit. If anyone signs in with an emailed one-time passcode, also enter `24h` as **Refresh token absolute lifetime**, because their refresh tokens last 24 hours. That applies to everyone: a refusal more than 24 hours after sign-in then no longer signs anyone out. |
 
 ## Dependency Model
 

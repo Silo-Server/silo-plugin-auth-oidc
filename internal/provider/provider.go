@@ -605,8 +605,17 @@ func grpcError(err error) error {
 // offline_access many providers (Keycloak, Kanidm) issue a refresh token tied
 // to the browser session, which the provider refuses once that session ends;
 // the refusal would read as a revocation.
+//
+// Entra ID is the exception: its scope lists only what the access token is
+// valid for, never offline_access, and it issues a refresh token only when
+// offline_access was requested. There the refresh token itself is the grant.
+// Only the issuer tells: the Entra account key also works for a broker that
+// passes tid and oid through, and its refresh tokens may end with the session.
 func keepRefreshToken(cfg Config, token *oidc.TokenResponse) bool {
-	return token.RefreshToken != "" && cfg.RequestOfflineAccess && token.GrantsScope("offline_access")
+	if token.RefreshToken == "" || !cfg.RequestOfflineAccess {
+		return false
+	}
+	return isMicrosoftIssuer(cfg.Issuer) || token.GrantsScope("offline_access")
 }
 
 // refreshFields is the refresh_state: the refresh token, its expiry hint

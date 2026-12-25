@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	jose "github.com/go-jose/go-jose/v4"
 	"google.golang.org/protobuf/types/known/structpb"
 
+	"github.com/Silo-Server/silo-plugin-auth-oidc/internal/oidc"
 	"github.com/Silo-Server/silo-plugin-auth-oidc/internal/oidctest"
 )
 
@@ -270,6 +272,43 @@ func TestCheckAccountNeedsOfflineAccess(t *testing.T) {
 		requireStateKeys(t, account.GetRefreshState(), refreshIDToken, refreshSubject)
 		requireStatus(t, checkAccount(t, p, account), pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNSUPPORTED)
 	})
+	t.Run("Entra omits it from the granted scope", func(t *testing.T) {
+		// Entra's scope lists only what the access token is valid for, so
+		// offline_access is missing although the refresh token was granted.
+		idp := newIdP(t)
+		issuer, err := url.Parse(idp.URL())
+		if err != nil {
+			t.Fatal(err)
+		}
+		hosts := microsoftIssuerHosts
+		t.Cleanup(func() { microsoftIssuerHosts = hosts })
+		microsoftIssuerHosts = []string{issuer.Hostname()}
+		idp.Set(func(idp *oidctest.IdP) {
+			idp.RefuseOfflineAccess = true
+			idp.MutateIDToken = func(c map[string]any) { c["tid"] = "tenant-1"; c["oid"] = "object-1" }
+		})
+		p := newProvider(t, groupsSettings(idp))
+		account := signIn(t, p, idp, "alice").account
+		requireAccount(t, account)
+		requireStateKeys(t, account.GetRefreshState(), refreshToken, refreshIssuedAt, refreshGrantedAt, refreshIDToken, refreshSubject)
+		requireStatus(t, checkAccount(t, p, account), pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_ACTIVE)
+	})
+	t.Run("a broker in front of Entra did not grant it", func(t *testing.T) {
+		// The broker passes tid and oid through, so the Entra account key works,
+		// but its refresh token ends with the browser session.
+		idp := newIdP(t)
+		idp.Set(func(idp *oidctest.IdP) {
+			idp.RefuseOfflineAccess, idp.RefreshExpiresIn = true, 1800
+			idp.MutateIDToken = func(c map[string]any) { c["tid"] = "tenant-1"; c["oid"] = "object-1" }
+		})
+		cfg := groupsSettings(idp)
+		cfg.claims = map[string]any{"subject": "entra"}
+		p := newProvider(t, cfg)
+		account := signIn(t, p, idp, "alice").account
+		requireAccount(t, account)
+		idp.Revoke()
+		requireStatus(t, checkAccount(t, p, account), pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNSUPPORTED)
+	})
 	t.Run("granted without a scope field", func(t *testing.T) {
 		// Zitadel omits scope; a missing scope grants what was requested.
 		idp := newIdP(t)
@@ -280,6 +319,38 @@ func TestCheckAccountNeedsOfflineAccess(t *testing.T) {
 		requireStateKeys(t, account.GetRefreshState(), refreshToken, refreshIssuedAt, refreshGrantedAt, refreshIDToken, refreshSubject)
 		requireStatus(t, checkAccount(t, p, account), pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_ACTIVE)
 	})
+}
+
+// The test provider cannot serve a real Microsoft issuer, so this covers how
+// Entra is recognized. Every answer has a scope without offline_access.
+func TestKeepRefreshTokenRecognizesEntra(t *testing.T) {
+	const entra = "https://login.microsoftonline.com/tenant-1/v2.0"
+	const other = "https://idp.example"
+	tests := []struct {
+		name    string
+		issuer  string
+		subject string
+		offline bool
+		refresh string
+		want    bool
+	}{
+		{"Microsoft issuer", entra, SubjectAuto, true, "rt", true},
+		{"Microsoft issuer with the standard account key", entra, SubjectStandard, true, "rt", true},
+		{"national cloud", "https://login.microsoftonline.us/tenant-1/v2.0", SubjectAuto, true, "rt", true},
+		{"unknown issuer with the Entra account key", other, SubjectEntra, true, "rt", false},
+		{"unknown issuer", other, SubjectAuto, true, "rt", false},
+		{"offline access not requested", entra, SubjectEntra, false, "rt", false},
+		{"no refresh token", entra, SubjectEntra, true, "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := Config{Issuer: tt.issuer, SubjectMode: tt.subject, RequestOfflineAccess: tt.offline}
+			token := &oidc.TokenResponse{RefreshToken: tt.refresh, Scope: "openid profile email"}
+			if got := keepRefreshToken(cfg, token); got != tt.want {
+				t.Errorf("keepRefreshToken = %v, want %v", got, tt.want)
+			}
+		})
+	}
 }
 
 func TestCheckAccountRefreshExpiry(t *testing.T) {
