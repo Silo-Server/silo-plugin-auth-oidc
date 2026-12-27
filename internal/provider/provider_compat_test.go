@@ -288,3 +288,35 @@ func TestUncacheableKeysLoadOncePerCheck(t *testing.T) {
 		}
 	}
 }
+
+// An answer to a refresh that has no usable access token confirms nothing. But
+// when it brings no other refresh token, the stored one is still current, so
+// the outcome is known and a revocation after it still counts as one.
+func TestUnusableRefreshAnswerDoesNotHideARevocation(t *testing.T) {
+	for name, set := range map[string]func(idp *oidctest.IdP){
+		"empty answer": func(idp *oidctest.IdP) { idp.EmptyRefreshAnswer = true },
+		"same refresh token": func(idp *oidctest.IdP) {
+			idp.EchoRefreshToken = true
+			idp.MutateTokenResponse = func(r map[string]any) { delete(r, "access_token") }
+		},
+		"no refresh token": func(idp *oidctest.IdP) {
+			idp.OmitRefreshToken = true
+			idp.MutateTokenResponse = func(r map[string]any) { r["token_type"] = "DPoP" }
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			idp := newIdP(t)
+			p := newProvider(t, withLifetime(groupsSettings(idp), "30d"))
+			account := signIn(t, p, idp, "alice").account
+			requireAccount(t, account)
+			stored := storedRefreshToken(account)
+			idp.Set(set)
+			recheck(t, p, account, statusUnavailable)
+			if storedRefreshToken(account) != stored {
+				t.Fatal("the stored refresh token was not kept")
+			}
+			idp.Revoke()
+			recheck(t, p, account, statusNotPermitted)
+		})
+	}
+}

@@ -515,8 +515,10 @@ func (p *Provider) CheckAccount(ctx context.Context, req *pluginv1.CheckAccountR
 		state.expiresAt = refreshExpiry(cfg, token, time.Now())
 	}
 	if err != nil {
-		// A replacement refresh token arrived with an unusable access token.
-		// Save the rotation without confirming the account or changing its hint.
+		// The provider took the refresh token but sent nothing usable. Save a
+		// replacement without confirming the account or changing its hint.
+		// Without one the stored token is still the current one (RFC 6749
+		// section 6), so a later refusal can still count as a revocation.
 		p.logger.Warn("account check: unusable refresh response", "error", err)
 		return p.checkWithState(pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNAVAILABLE, nil, state)
 	}

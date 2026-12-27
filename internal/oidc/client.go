@@ -752,8 +752,9 @@ func (c *Client) Exchange(ctx context.Context, code, redirectURI, verifier strin
 	return c.token(ctx, form)
 }
 
-// Refresh redeems a refresh token. On error the only usable response field
-// is a replacement refresh token, if the provider already rotated it.
+// Refresh redeems a refresh token. A response returned with an error comes from
+// an answer that could be read but not used. It holds only the replacement
+// refresh token, or none when the provider did not replace the presented one.
 func (c *Client) Refresh(ctx context.Context, refreshToken string) (*TokenResponse, error) {
 	form := url.Values{}
 	form.Set("grant_type", "refresh_token")
@@ -858,8 +859,9 @@ func (c *Client) token(ctx context.Context, form url.Values) (*TokenResponse, er
 		}
 	}
 	var token TokenResponse
+	unreadable := json.Unmarshal(body, &token) != nil
 	switch {
-	case json.Unmarshal(body, &token) != nil:
+	case unreadable:
 		err = fmt.Errorf("%w: invalid token response", ErrConfig)
 	case doc.UserinfoEndpoint == "":
 		// Nothing uses the access token then, and Azure AD B2C sends one only
@@ -875,13 +877,13 @@ func (c *Client) token(ctx context.Context, form url.Values) (*TokenResponse, er
 		err = fmt.Errorf("%w: missing or invalid bearer access_token", ErrConfig)
 	}
 	if err != nil {
-		if form.Get("grant_type") == "refresh_token" && token.RefreshToken != "" && token.RefreshToken != form.Get("refresh_token") {
-			// The old refresh token may be spent. Preserve the replacement
-			// and its expiry hints without exposing unusable credentials.
-			return &TokenResponse{RefreshToken: token.RefreshToken, RefreshExpiresIn: token.RefreshExpiresIn,
-				RefreshTokenExpiresIn: token.RefreshTokenExpiresIn}, err
+		if unreadable && token.RefreshToken == "" {
+			return nil, err
 		}
-		return nil, err
+		// The presented refresh token may be spent. Preserve a replacement
+		// and its expiry hints without exposing unusable credentials.
+		return &TokenResponse{RefreshToken: token.RefreshToken, RefreshExpiresIn: token.RefreshExpiresIn,
+			RefreshTokenExpiresIn: token.RefreshTokenExpiresIn}, err
 	}
 	return &token, nil
 }
