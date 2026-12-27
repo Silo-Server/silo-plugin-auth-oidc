@@ -818,8 +818,10 @@ func (c *Client) ProbeClientAuth(ctx context.Context, redirectURI string) (Probe
 	}
 }
 
-// RFC 6750 section 2.1 defines the syntax of a bearer credential.
-var bearerToken = regexp.MustCompile(`^[A-Za-z0-9._~+/-]+=*$`)
+// bearerToken matches an access token that can follow "Bearer " in a header.
+// RFC 6750 section 2.1 allows fewer characters, but Salesforce's access tokens
+// contain "!".
+var bearerToken = regexp.MustCompile(`^[!-~]+$`)
 
 func (c *Client) token(ctx context.Context, form url.Values) (*TokenResponse, error) {
 	doc, err := c.Discovery(ctx)
@@ -855,12 +857,18 @@ func (c *Client) token(ctx context.Context, form url.Values) (*TokenResponse, er
 		}
 	}
 	var token TokenResponse
-	// Validate the grant even if discovery omits UserInfo. Never send an
-	// unknown token type as Bearer (RFC 6749 sections 5.1 and 7.1).
 	switch {
 	case json.Unmarshal(body, &token) != nil:
 		err = fmt.Errorf("%w: invalid token response", ErrConfig)
+	case doc.UserinfoEndpoint == "":
+		// Nothing uses the access token then, and Azure AD B2C sends one only
+		// when the scopes name a resource. An answer without any token still
+		// confirms nothing.
+		if token.AccessToken == "" && token.IDToken == "" {
+			err = fmt.Errorf("%w: the token response has neither an id_token nor an access_token", ErrConfig)
+		}
 	case !strings.EqualFold(token.TokenType, "Bearer"):
+		// Never send another type of token as Bearer (RFC 6749 section 7.1).
 		err = fmt.Errorf("%w: missing or unsupported token_type", ErrConfig)
 	case !bearerToken.MatchString(token.AccessToken):
 		err = fmt.Errorf("%w: missing or invalid bearer access_token", ErrConfig)

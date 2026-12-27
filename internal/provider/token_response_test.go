@@ -52,9 +52,10 @@ func TestTokenResponseWithoutUserinfo(t *testing.T) {
 	p := newProvider(t, baseSettings(idp))
 	account := signIn(t, p, idp, "alice").account
 	requireAccount(t, account)
+	// An answer without any token confirms nothing.
 	idp.Set(func(idp *oidctest.IdP) {
 		idp.EmptyRefreshAnswer = true
-		idp.MutateTokenResponse = func(r map[string]any) { delete(r, "access_token") }
+		idp.MutateTokenResponse = func(r map[string]any) { delete(r, "access_token"); delete(r, "id_token") }
 	})
 	requireDenial(t, signIn(t, p, idp, "alice").account, pluginv1.AuthDenial_AUTH_DENIAL_PROVIDER_UNAVAILABLE, "access_token")
 	resp := checkAccount(t, p, account)

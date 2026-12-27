@@ -205,3 +205,49 @@ func TestSubjectBeyondTheSpecification(t *testing.T) {
 		})
 	}
 }
+
+// Salesforce's access tokens contain "!", which RFC 6750 leaves out of its
+// syntax for Bearer credentials. Its userinfo endpoint takes them all the same.
+func TestAccessTokenBeyondTheBearerSyntax(t *testing.T) {
+	idp := newIdP(t)
+	idp.Set(func(idp *oidctest.IdP) {
+		idp.RotateRefreshTokens = true
+		idp.MutateTokenResponse = func(r map[string]any) { r["access_token"] = "00Dxx0000000001!AQEAQ." + r["access_token"].(string) }
+		idp.Users["alice"].UserinfoClaims = map[string]any{"name": "From Userinfo"}
+	})
+	p := newProvider(t, groupsSettings(idp))
+	account := signIn(t, p, idp, "alice").account
+	requireAccount(t, account)
+	if account.GetDisplayName() != "From Userinfo" {
+		t.Errorf("display_name = %q, want the one from userinfo", account.GetDisplayName())
+	}
+	recheck(t, p, account, statusActive)
+	leaveGroups(idp, "alice")
+	recheck(t, p, account, statusNotPermitted)
+}
+
+// Azure AD B2C has no userinfo endpoint unless one is set up, and sends an
+// access token only when the scopes name a resource or the client ID. Without
+// the endpoint nothing would use it.
+func TestNoAccessTokenWithoutUserinfoEndpoint(t *testing.T) {
+	for name, mutate := range map[string]func(map[string]any){
+		"no access token":         func(r map[string]any) { delete(r, "access_token") },
+		"no access token or type": func(r map[string]any) { delete(r, "access_token"); delete(r, "token_type") },
+		"no type":                 func(r map[string]any) { delete(r, "token_type") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			idp := newIdP(t)
+			idp.Set(func(idp *oidctest.IdP) {
+				idp.RotateRefreshTokens = true
+				idp.MutateDiscovery = func(d map[string]any) { delete(d, "userinfo_endpoint") }
+				idp.MutateTokenResponse = mutate
+			})
+			p := newProvider(t, groupsSettings(idp))
+			account := signIn(t, p, idp, "alice").account
+			requireAccount(t, account)
+			recheck(t, p, account, statusActive)
+			leaveGroups(idp, "alice")
+			recheck(t, p, account, statusNotPermitted)
+		})
+	}
+}

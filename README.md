@@ -56,8 +56,9 @@ role, and manages sessions. The plugin holds no Silo account logic.
   accepts (it leaves out encryption keys). A token is refused with the skipped
   key named when its `kid` points to that key, or when it has no `kid` and no
   key the plugin parsed can verify it.
-- Requires a usable Bearer access token on code exchange and refresh,
-  including when the provider has no UserInfo endpoint.
+- Requires a Bearer access token on code exchange and refresh when the
+  provider has a UserInfo endpoint. Nothing else uses that token, so a provider
+  without the endpoint may leave it out.
 - Always calls userinfo when the provider has an endpoint and merges it over
   the ID token claims, because Authelia 4.39 and Zitadel put profile, email,
   and group claims only there. A signed UserInfo response must name the
