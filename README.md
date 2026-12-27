@@ -70,8 +70,9 @@ role, and manages sessions. The plugin holds no Silo account logic.
   uses tenant ID `|` object ID, because Entra's `sub` differs per application.
 - Reports `email_verified` only for the standard `email` address that the
   provider verified. If UserInfo changes the address without supplying its
-  verification status, the status is unset. A verification flag without an
-  address in the same response cannot verify another response's address.
+  verification status, the status is unset. A UserInfo response without an
+  address cannot verify the ID token's address, only say that it is
+  unverified.
 - Applies two group rules at every sign-in and re-check: **allowed groups**
   (people in none are refused) and **admin groups** (members get the Silo
   admin role, everyone else the user role).

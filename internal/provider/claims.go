@@ -42,7 +42,7 @@ func mergeClaims(idToken, userinfo map[string]any) map[string]any {
 	}
 	// email_verified describes the address in the same response. A new
 	// address loses the old flag, and a flag alone cannot verify an address
-	// supplied only by the ID token.
+	// supplied only by the ID token, but it can say that one is unverified.
 	tokenEmail, _ := idToken[defaultEmailClaim].(string)
 	infoEmail, hasEmail := userinfo[defaultEmailClaim]
 	if hasEmail && infoEmail != tokenEmail {
@@ -53,7 +53,9 @@ func mergeClaims(idToken, userinfo map[string]any) map[string]any {
 			continue
 		}
 		if key == "email_verified" && !hasEmail {
-			continue
+			if verified := verifiedFlag(value); verified == nil || *verified {
+				continue
+			}
 		}
 		merged[key] = value
 	}
@@ -290,14 +292,19 @@ func memberOfAny(configured, actual []string) bool {
 	return false
 }
 
-// emailVerified passes email_verified through: nil when absent, and the
-// provider's value when it is a boolean or the strings "true"/"false". In
-// OpenID Connect it describes only a nonempty standard email claim.
+// emailVerified passes email_verified through. In OpenID Connect it describes
+// only a nonempty standard email claim.
 func emailVerified(claims map[string]any, emailClaim string) *bool {
 	if emailClaim != defaultEmailClaim || stringClaim(claims, emailClaim) == "" {
 		return nil
 	}
-	switch v := claims["email_verified"].(type) {
+	return verifiedFlag(claims["email_verified"])
+}
+
+// verifiedFlag reads an email_verified value: a boolean or the strings
+// "true"/"false". It returns nil for anything else.
+func verifiedFlag(value any) *bool {
+	switch v := value.(type) {
 	case bool:
 		return &v
 	case string:
