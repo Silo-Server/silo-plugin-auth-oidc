@@ -40,22 +40,9 @@ func mergeClaims(idToken, userinfo map[string]any) map[string]any {
 	for key, value := range idToken {
 		merged[key] = value
 	}
-	// email_verified describes the address in the same response. A new
-	// address loses the old flag, and a flag alone cannot verify an address
-	// supplied only by the ID token, but it can say that one is unverified.
-	tokenEmail, _ := idToken[defaultEmailClaim].(string)
-	infoEmail, hasEmail := userinfo[defaultEmailClaim]
-	if hasEmail && infoEmail != tokenEmail {
-		delete(merged, "email_verified")
-	}
 	for key, value := range userinfo {
 		if _, protected := protectedClaims[key]; protected {
 			continue
-		}
-		if key == "email_verified" && !hasEmail {
-			if verified := verifiedFlag(value); verified == nil || *verified {
-				continue
-			}
 		}
 		merged[key] = value
 	}
@@ -292,19 +279,15 @@ func memberOfAny(configured, actual []string) bool {
 	return false
 }
 
-// emailVerified passes email_verified through. In OpenID Connect it describes
-// only a nonempty standard email claim.
+// emailVerified passes email_verified through: nil when absent, and the
+// provider's value when it is a boolean or the strings "true"/"false". In
+// OpenID Connect it describes only the standard email claim, so it is nil when
+// the email comes from another claim.
 func emailVerified(claims map[string]any, emailClaim string) *bool {
-	if emailClaim != defaultEmailClaim || stringClaim(claims, emailClaim) == "" {
+	if emailClaim != defaultEmailClaim {
 		return nil
 	}
-	return verifiedFlag(claims["email_verified"])
-}
-
-// verifiedFlag reads an email_verified value: a boolean or the strings
-// "true"/"false". It returns nil for anything else.
-func verifiedFlag(value any) *bool {
-	switch v := value.(type) {
+	switch v := claims["email_verified"].(type) {
 	case bool:
 		return &v
 	case string:
@@ -403,7 +386,8 @@ func buildAccount(cfg Config, claims map[string]any) (*pluginv1.AuthenticateResp
 		Groups:          groups,
 		PictureUrl:      pictureURL(claims, cfg.PictureClaim),
 		ManagedRole:     role,
-		// Bind group rules to the exact provider and client supplying them.
+		// The configured issuer, not iss: a re-check without a fresh ID token
+		// reuses the stored iss, while the groups came from this issuer.
 		GroupMembership: groupMembership(claims, cfg.GroupsClaim, cfg.Issuer, cfg.ClientID),
 	}, nil
 }

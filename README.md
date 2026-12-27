@@ -69,11 +69,9 @@ role, and manages sessions. The plugin holds no Silo account logic.
   `oid`, or the other token claims.
 - Keys accounts by the exact issuer, `|`, and `sub`. For Microsoft Entra ID it
   uses tenant ID `|` object ID, because Entra's `sub` differs per application.
-- Reports `email_verified` only for the standard `email` address that the
-  provider verified. If UserInfo changes the address without supplying its
-  verification status, the status is unset. A UserInfo response without an
-  address cannot verify the ID token's address, only say that it is
-  unverified.
+- Passes `email_verified` through unchanged: true, false, or unset. It is
+  always unset when the email claim is mapped to a claim other than `email`,
+  because `email_verified` describes only the standard claim.
 - Applies two group rules at every sign-in and re-check: **allowed groups**
   (people in none are refused) and **admin groups** (members get the Silo
   admin role, everyone else the user role).
