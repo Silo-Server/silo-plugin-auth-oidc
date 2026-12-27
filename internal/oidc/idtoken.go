@@ -189,7 +189,7 @@ func (c *Client) checkClaims(claims map[string]any, expect Expectations) error {
 	if !MatchIssuer(c.settings.Issuer, iss, c.settings.SchemelessIssuer) {
 		return fmt.Errorf("%w: iss %q does not match the issuer", ErrInvalidToken, iss)
 	}
-	if err := checkClient(claims, c.settings.ClientID); err != nil {
+	if err := checkClient(claims, c.settings.ClientID, c.settings.TrustedAudiences); err != nil {
 		return err
 	}
 	sub, _ := claims["sub"].(string)
@@ -262,16 +262,24 @@ func decodeClaims(payload []byte) (map[string]any, error) {
 
 // IssuedTo applies the same audience and authorized party checks to a
 // previously verified ID token as to a new one.
-func IssuedTo(claims map[string]any, clientID string) bool {
-	return checkClient(claims, clientID) == nil
+func IssuedTo(claims map[string]any, clientID string, trusted []string) bool {
+	return checkClient(claims, clientID, trusted) == nil
 }
 
-func checkClient(claims map[string]any, clientID string) error {
-	if !slices.Contains(audiences(claims["aud"]), clientID) {
+func checkClient(claims map[string]any, clientID string, trusted []string) error {
+	aud := audiences(claims["aud"])
+	if !slices.Contains(aud, clientID) {
 		return fmt.Errorf("%w: aud does not include the client ID", ErrInvalidToken)
 	}
-	if azp, present := claims["azp"]; present && azp != clientID {
+	// The stored ID token identifies the grant owner unambiguously: the
+	// sole audience, or the authorized party for a multi-audience token.
+	if azp, present := claims["azp"]; (present || len(aud) > 1) && azp != clientID {
 		return fmt.Errorf("%w: azp is not the client ID", ErrInvalidToken)
+	}
+	for _, other := range aud {
+		if other != clientID && !slices.Contains(trusted, other) {
+			return fmt.Errorf("%w: aud includes an untrusted audience; check Trusted additional audiences under Advanced", ErrInvalidToken)
+		}
 	}
 	return nil
 }

@@ -145,6 +145,9 @@ type Settings struct {
 	ClientID        string
 	ClientSecret    string
 	TokenAuthMethod string
+	// TrustedAudiences lists additional ID token audiences, such as a
+	// project ID. The client ID must still be present and own the grant.
+	TrustedAudiences []string
 	// AllowHS256 accepts ID tokens signed with HS256 using the client secret.
 	AllowHS256 bool
 	// CAPEM adds PEM certificates to the system roots for every request.

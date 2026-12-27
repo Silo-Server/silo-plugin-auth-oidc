@@ -206,6 +206,7 @@ certificate authority, paste the CA certificate into **Custom CA certificate**.
 | | `prompt` | Provider default | `login`, `select_account`, or `consent`. A prompt Silo sends (`login` when linking, `select_account` to switch accounts) replaces it. With Google's issuer `login` is sent as `select_account` and, with `request_offline_access` on, a configured `consent` is kept; see [Google](#google). |
 | | `provider_logout` | off | End the provider session on web sign-out. Register Silo's sign-in page as a post-logout redirect URI. |
 | | `ca_pem` | | Extra trusted CA certificates. |
+| | `trusted_audiences` | empty | Exact additional ID token audiences, one per line. The client ID is always required. Multiple audiences also require `azp` equal to this client ID. |
 | | `allow_hs256` | off | Accept HS256 ID tokens. |
 | Claim mapping | `username`, `email`, `display_name`, `groups`, `picture` | `preferred_username`, `email`, `name`, `groups`, `picture` | Claim paths; dots walk into nested objects. |
 | | `subject` | `auto` | `auto`, `standard` (iss + sub), or `entra` (tid + oid). |
@@ -213,6 +214,14 @@ certificate authority, paste the CA certificate into **Custom CA certificate**.
 
 Changing the account key setting after people have signed in disconnects their
 Silo accounts from the provider.
+
+**Upgrading a provider with multiple audiences.** If your provider includes
+another audience in its ID tokens, such as a Zitadel project ID, confirm its
+value with the provider and enter it under **Advanced** in **Trusted additional
+audiences**. Otherwise new sign-ins fail and existing grants with that audience
+cannot be re-checked or used for logout. Leave this setting empty for ordinary
+Google sign-in. A token without an unambiguous owner requires a new sign-in
+after the provider corrects its claims.
 
 ### Provider notes
 

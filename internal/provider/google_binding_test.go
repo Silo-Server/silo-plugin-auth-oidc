@@ -76,12 +76,15 @@ func TestGoogleCheckRequiresOriginalClient(t *testing.T) {
 			claims["azp"] = idp.ClientID
 		}
 	})
-	p := newGoogleProvider(t, google, baseSettings(google))
+	original := baseSettings(google)
+	original.connection["trusted_audiences"] = other
+	p := newGoogleProvider(t, google, original)
 	account := signIn(t, p, google, "alice").account
 	requireAccount(t, account)
 	tokens := tokenCount(google)
 	cfg := baseSettings(google)
 	cfg.connection["client_id"] = other
+	cfg.connection["trusted_audiences"] = google.ClientID
 	resp := checkAccount(t, newGoogleProvider(t, google, cfg), account)
 	if tokenCount(google) != tokens {
 		t.Error("a second audience redeemed a token issued to the original authorized party")
@@ -112,6 +115,74 @@ func TestGoogleCheckRequiresReadableStoredIDToken(t *testing.T) {
 			}
 			requireStatus(t, resp, pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNSUPPORTED)
 		})
+	}
+}
+
+func TestMultiAudienceRequiresTrustAndOwner(t *testing.T) {
+	idp := googleIdP(t)
+	cfg := baseSettings(idp)
+	cfg.connection["trusted_audiences"] = "project\nsecond"
+	cfg.connection["prompt"] = "consent"
+	p := newGoogleProvider(t, idp, cfg)
+	for _, tc := range []struct {
+		name, reason string
+		aud          []any
+		azp          string
+	}{
+		{"untrusted extra", "untrusted", []any{idp.ClientID, "project", "other"}, idp.ClientID},
+		{"case sensitive", "untrusted", []any{idp.ClientID, "Project"}, idp.ClientID},
+		{"missing owner", "azp", []any{idp.ClientID, "project"}, ""},
+		{"absent client", "aud", []any{"project", "second"}, idp.ClientID},
+		{"mixed types", "aud", []any{idp.ClientID, 42}, idp.ClientID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			idp.Set(func(idp *oidctest.IdP) {
+				idp.MutateIDToken = func(c map[string]any) {
+					c["aud"] = tc.aud
+					if tc.azp != "" {
+						c["azp"] = tc.azp
+					}
+				}
+			})
+			requireDenial(t, signIn(t, p, idp, "alice").account, pluginv1.AuthDenial_AUTH_DENIAL_INVALID_CREDENTIALS, tc.reason)
+		})
+	}
+	idp.Set(func(idp *oidctest.IdP) {
+		idp.MutateIDToken = func(c map[string]any) {
+			c["aud"], c["azp"] = []string{"project", idp.ClientID, "second"}, idp.ClientID
+		}
+	})
+	account := signIn(t, p, idp, "alice").account
+	requireAccount(t, account)
+	requireStatus(t, checkAccount(t, p, account), pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_ACTIVE)
+	strict := newGoogleProvider(t, idp, baseSettings(idp))
+	requireDenial(t, signIn(t, strict, idp, "bob").account, pluginv1.AuthDenial_AUTH_DENIAL_INVALID_CREDENTIALS, "untrusted")
+	before := tokenCount(idp)
+	requireStatus(t, checkAccount(t, strict, account), pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNSUPPORTED)
+	if tokenCount(idp) != before {
+		t.Error("redeemed the grant after trust was removed")
+	}
+}
+
+func TestAmbiguousLegacyGrantIsNeverUsed(t *testing.T) {
+	idp := googleIdP(t)
+	cfg := baseSettings(idp)
+	cfg.connection["provider_logout"] = true
+	cfg.connection["trusted_audiences"] = "project"
+	p := newGoogleProvider(t, idp, cfg)
+	account := signIn(t, p, idp, "alice").account
+	requireAccount(t, account)
+	// Simulate a state saved before multiple audiences required an azp.
+	legacy := idp.Sign(map[string]any{"iss": idp.Issuer, "sub": "alice-sub", "aud": []string{idp.ClientID, "project"}})
+	account = withStateFields(t, account, func(fields map[string]any) { fields[refreshIDToken] = legacy })
+	before := tokenCount(idp)
+	requireStatus(t, checkAccount(t, p, account), pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNSUPPORTED)
+	logout, err := p.EndSessionUrl(t.Context(), &pluginv1.AuthEndSessionUrlRequest{RefreshState: account.GetRefreshState()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tokenCount(idp) != before || logout.GetUrl() == "" || mustQuery(t, logout.GetUrl()).Has("id_token_hint") {
+		t.Error("expected no redemption and a logout URL without an ID token hint")
 	}
 }
 
@@ -359,13 +430,16 @@ func TestSecondAudienceUsesNeitherTheGrantNorTheLogoutHint(t *testing.T) {
 					claims["azp"] = idp.ClientID
 				}
 			})
-			account := signIn(t, tt.provider(t, idp, baseSettings(idp)), idp, "alice").account
+			original := baseSettings(idp)
+			original.connection["trusted_audiences"] = other
+			account := signIn(t, tt.provider(t, idp, original), idp, "alice").account
 			requireAccount(t, account)
 			if storedRefreshToken(account) == "" {
 				t.Fatal("the sign-in kept no refresh token")
 			}
 			cfg := baseSettings(idp)
 			cfg.connection["client_id"] = other
+			cfg.connection["trusted_audiences"] = idp.ClientID
 			cfg.connection["provider_logout"] = true
 			p := tt.provider(t, idp, cfg)
 			tokens := tokenCount(idp)

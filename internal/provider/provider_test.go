@@ -262,7 +262,9 @@ func TestAudienceListWithMatchingAZP(t *testing.T) {
 	idp.Set(func(idp *oidctest.IdP) {
 		idp.MutateIDToken = func(c map[string]any) { c["aud"] = []any{"silo", "123456"}; c["azp"] = "silo" }
 	})
-	p := newProvider(t, baseSettings(idp))
+	cfg := baseSettings(idp)
+	cfg.connection["trusted_audiences"] = "123456"
+	p := newProvider(t, cfg)
 	requireAccount(t, signIn(t, p, idp, "alice").account)
 }
 

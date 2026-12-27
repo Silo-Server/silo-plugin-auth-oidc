@@ -95,6 +95,7 @@ func TestManifestConfigSchema(t *testing.T) {
 	valid := map[string]any{
 		"issuer_url": "https://idp.example", "client_id": "silo", "client_secret": "s",
 		"token_endpoint_auth_method": "client_secret_basic", "pushed_authorization": "when_supported",
+		"trusted_audiences":    "project-one\nproject-two",
 		"scopes":               "openid profile email",
 		"request_groups_scope": true, "request_offline_access": false, "prompt": "",
 		"provider_logout": false, "ca_pem": "", "allow_hs256": false, "refresh_token_lifetime": "30d",
