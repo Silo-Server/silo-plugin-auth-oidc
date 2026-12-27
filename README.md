@@ -34,9 +34,7 @@ role, and manages sessions. The plugin holds no Silo account logic.
   offering PAR is picked up within the hour, or at once when the settings are
   saved.
 - Validates the ID token: signature, `iss`, `aud` and `azp`, `exp`, `iat`,
-  `nbf`, and `nonce`. `aud` must include the client ID and may name others,
-  such as a Zitadel project ID; `azp`, when present, must be the client ID.
-  It accepts RS256/384/512, PS256/384/512,
+  `nbf`, and `nonce`. It accepts RS256/384/512, PS256/384/512,
   ES256/384/512, EdDSA, and the post-quantum ML-DSA-44/65/87 (FIPS 204, with
   the JOSE identifiers of RFC 9964). HS256 (signed with the client secret) is
   refused unless the operator turns on **Allow HS256 ID tokens** under
@@ -47,8 +45,8 @@ role, and manages sessions. The plugin holds no Silo account logic.
   the sign-out URL, so a proxy in front of the provider must accept long URLs.
 - Caches discovery for one hour. Signing keys expire with discovery or
   sooner if the provider sets a shorter `Cache-Control: max-age`, accounting
-  for the response's `Age`. With `no-store` or `no-cache`, as Keycloak and
-  Authelia send, the plugin loads fresh keys for each sign-in or re-check.
+  for the response's `Age`. With `no-store` or `no-cache`, the plugin loads
+  fresh keys for each sign-in or re-check.
   It can use the same keys for the ID token and signed UserInfo within that
   operation. An unknown key ID can trigger an extra fetch
   of a cached set at most once every 10 seconds. JWKS entries
@@ -58,9 +56,6 @@ role, and manages sessions. The plugin holds no Silo account logic.
   accepts (it leaves out encryption keys). A token is refused with the skipped
   key named when its `kid` points to that key, or when it has no `kid` and no
   key the plugin parsed can verify it.
-- Requires a Bearer access token on code exchange and refresh when the
-  provider has a UserInfo endpoint. Nothing else uses that token, so a provider
-  without the endpoint may leave it out.
 - Always calls userinfo when the provider has an endpoint and merges it over
   the ID token claims, because Authelia 4.39 and Zitadel put profile, email,
   and group claims only there. Userinfo never overrides `iss`, `sub`, `tid`,
@@ -133,11 +128,9 @@ role, and manages sessions. The plugin holds no Silo account logic.
   setting lets Silo re-check the account again if the token is still valid.
   If the change stays, re-checks resume only after a sign-in that gets the
   same account key and a new refresh token (with Google, a sign-in that asks
-  for consent; see [Google](#google)). A sign-in at another issuer gets
-  another account key, except with Entra's `tid` and `oid` in the same
-  tenant, and so does a sign-in under a new client ID at a provider that
-  gives each client its own `sub`. The identity under the old key then stays
-  unchecked, and its sessions end at Silo's age limit.
+  for consent; see [Google](#google)). If the new sign-in gets a different
+  account key, the old account stays unchecked and its sessions end at
+  Silo's age limit.
 - Treats a refused refresh token as a revocation only while the token is
   known to be inside its lifetime, from the provider's `refresh_expires_in`
   (with Google's issuer, Google's `refresh_token_expires_in`), the

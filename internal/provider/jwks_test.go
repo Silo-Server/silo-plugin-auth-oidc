@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -229,5 +230,37 @@ func TestSignInWithKeysWithoutAlg(t *testing.T) {
 		idp.Set(func(idp *oidctest.IdP) { idp.OmitKeyAlg = true })
 		p := newProvider(t, baseSettings(idp))
 		requireAccount(t, signIn(t, p, idp, "alice").account)
+	}
+}
+
+// Each check loads its own keys before spending the refresh token.
+func TestUncacheableKeysLoadOncePerCheck(t *testing.T) {
+	for _, directive := range []string{"no-cache", "no-store"} {
+		for _, signed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, signed userinfo %t", directive, signed), func(t *testing.T) {
+				idp := newIdP(t)
+				idp.Set(func(idp *oidctest.IdP) {
+					idp.RotateRefreshTokens, idp.SignedUserinfo = true, signed
+					idp.JWKSHeaders = http.Header{"Cache-Control": {directive}}
+				})
+				p := newProvider(t, groupsSettings(idp))
+				account := signIn(t, p, idp, "alice").account
+				requireAccount(t, account)
+				for range 2 {
+					before, _ := idp.Counts()
+					recheck(t, p, account, statusActive)
+					if after, _ := idp.Counts(); after-before != 1 {
+						t.Errorf("a check fetched the signing keys %d times, want 1", after-before)
+					}
+				}
+
+				leaveGroups(idp, "alice")
+				idp.Set(func(idp *oidctest.IdP) {
+					// The keys fail once the refresh token is spent.
+					idp.MutateTokenResponse = func(map[string]any) { idp.JWKSStatus = http.StatusServiceUnavailable }
+				})
+				recheck(t, p, account, statusNotPermitted)
+			})
+		}
 	}
 }

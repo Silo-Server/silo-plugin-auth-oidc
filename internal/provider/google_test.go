@@ -940,11 +940,13 @@ func TestGoogleInitAuthorizeRefusesUnusablePrompts(t *testing.T) {
 	}
 }
 
-// An answer without tokens is no successful refresh, whatever its status. It
-// neither restarts Google's lifetime clock nor clears a recorded cap, so the
-// refusal that follows is judged as it would have been before.
+// An unusable refresh must leave Google's lifetime and cap unchanged.
 func TestGoogleAnswerWithoutTokensRestartsNothing(t *testing.T) {
 	idp := googleIdP(t)
+	// Even without UserInfo, an ID token alone must not reset the clock.
+	idp.Set(func(i *oidctest.IdP) {
+		i.MutateDiscovery = func(doc map[string]any) { delete(doc, "userinfo_endpoint") }
+	})
 	p := newGoogleProvider(t, idp, withLifetime(baseSettings(idp), "180d"))
 	account := signIn(t, p, idp, "alice").account
 	requireAccount(t, account)
@@ -954,17 +956,32 @@ func TestGoogleAnswerWithoutTokensRestartsNothing(t *testing.T) {
 		grantedAgo(200 * day)(fields)
 		fields[refreshCapAt] = float64(time.Now().Add(-193 * day).Unix())
 	})
-	idp.Set(func(idp *oidctest.IdP) { idp.EmptyRefreshAnswer = true })
-	empty := checkAccount(t, p, old)
-	requireStatus(t, empty, pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNSUPPORTED)
-	got, want := parseRefreshFields(empty.GetAccount().GetRefreshState()), parseRefreshFields(old.GetRefreshState())
-	if !got.issuedAt.Equal(want.issuedAt) || !got.capAt.Equal(want.capAt) || got.refresh != want.refresh {
-		t.Errorf("an answer without tokens changed the state: issued %v (stored %v), cap %v (stored %v), same token %v",
-			got.issuedAt, want.issuedAt, got.capAt, want.capAt, got.refresh == want.refresh)
+	for _, tc := range []struct {
+		name   string
+		mutate func(map[string]any)
+	}{
+		{"empty response", nil},
+		{"ID token only", func(r map[string]any) { delete(r, "access_token") }},
+		{"unusable credential", func(r map[string]any) { r["access_token"] = " " }},
+		{"wrong type", func(r map[string]any) { r["token_type"] = "DPoP" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			idp.Set(func(i *oidctest.IdP) {
+				i.EmptyRefreshAnswer = tc.mutate == nil
+				i.MutateTokenResponse = tc.mutate
+			})
+			resp := checkAccount(t, p, old)
+			requireStatus(t, resp, statusUnsupported)
+			got, want := parseRefreshFields(resp.GetAccount().GetRefreshState()), parseRefreshFields(old.GetRefreshState())
+			if !got.issuedAt.Equal(want.issuedAt) || !got.capAt.Equal(want.capAt) || got.refresh != want.refresh {
+				t.Error("unusable response changed the refresh token or its lifetime")
+			}
+			old.RefreshState = resp.GetAccount().GetRefreshState()
+		})
 	}
-	idp.Set(func(idp *oidctest.IdP) { idp.EmptyRefreshAnswer = false })
+	idp.Set(func(i *oidctest.IdP) { i.MutateTokenResponse = nil })
 	idp.Revoke()
-	requireStatus(t, checkAccount(t, p, empty.GetAccount()), pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNSUPPORTED)
+	requireStatus(t, checkAccount(t, p, old), pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNSUPPORTED)
 }
 
 // refresh_token_expires_in is a lifetime only within a sane bound. A value

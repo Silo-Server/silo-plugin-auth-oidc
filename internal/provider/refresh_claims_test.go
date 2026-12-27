@@ -69,3 +69,49 @@ func TestGoogleRefreshNonceAfterOmission(t *testing.T) {
 	legacy := withStateFields(t, first.GetAccount(), func(fields map[string]any) { delete(fields, refreshNonce) })
 	requireStatus(t, checkAccount(t, p, legacy), pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNSUPPORTED)
 }
+
+// A refreshed ID token that names another person, client, issuer or sign-in
+// is no outage: Silo would keep the sessions for as long as it arrives. Its
+// absolute session age applies instead, and once the provider names the grant
+// again, the checks recover without a new sign-in. A token that only fails to
+// verify may be fine next time, so it still counts as an outage.
+func TestRefreshedIDTokenForAnotherGrant(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		mutate func(map[string]any)
+		want   pluginv1.CheckAccountStatus
+	}{
+		{"another person", func(c map[string]any) { c["sub"] = "someone-else" }, statusUnsupported},
+		{"no person", func(c map[string]any) { delete(c, "sub") }, statusUnsupported},
+		{"another audience only", func(c map[string]any) { c["aud"] = "another-client" }, statusUnsupported},
+		{"another authorized party", func(c map[string]any) { c["azp"] = "another-client" }, statusUnsupported},
+		{"another issuer", func(c map[string]any) { c["iss"] = "https://another.example" }, statusUnsupported},
+		{"another sign-in", func(c map[string]any) { c["nonce"] = "unrelated" }, statusUnsupported},
+		{"expired", func(c map[string]any) { c["exp"] = 1_700_000_000 }, statusUnavailable},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			idp := newIdP(t)
+			idp.Set(func(idp *oidctest.IdP) { idp.RotateRefreshTokens = true })
+			p := newProvider(t, groupsSettings(idp))
+			account := signIn(t, p, idp, "alice").account
+			requireAccount(t, account)
+			idToken := parseRefreshFields(account.GetRefreshState()).idToken
+
+			idp.Set(func(idp *oidctest.IdP) { idp.MutateIDToken = tt.mutate })
+			for range 2 {
+				resp := checkAccount(t, p, account)
+				requireStatus(t, resp, tt.want)
+				requireRotated(t, account, resp)
+				account.RefreshState = resp.GetAccount().GetRefreshState()
+				if parseRefreshFields(account.GetRefreshState()).idToken != idToken {
+					t.Fatal("a refused ID token replaced the stored one")
+				}
+			}
+
+			idp.Set(func(idp *oidctest.IdP) { idp.MutateIDToken = nil })
+			recheck(t, p, account, statusActive)
+			leaveGroups(idp, "alice")
+			recheck(t, p, account, statusNotPermitted)
+		})
+	}
+}

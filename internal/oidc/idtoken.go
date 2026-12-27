@@ -23,10 +23,6 @@ type Expectations struct {
 	CheckNonce bool
 	// Subject, set on refresh, must match sub. A nonce the refreshed token
 	// carries must then match Nonce too; it may also carry none.
-	//
-	// auth_time and further audiences are not compared. Keycloak moves
-	// auth_time when the person logs in again for any other application, and
-	// builds aud from its current mappers.
 	Subject string
 	// Keys, when set, are the signing keys Prepare returned for this check.
 	// The client loads others only when none of them fits the token.
@@ -202,12 +198,11 @@ func MatchIssuer(configured, iss string, schemeless bool) bool {
 	return schemeless && iss == strings.TrimPrefix(configured, "https://")
 }
 
-// checkClaims validates the ID token claims. A schemeless iss accepted under
-// SchemelessIssuer is replaced with the configured issuer, so the account key
-// built from iss stays the exact issuer.
+// checkClaims validates ID token claims. Both accepted Google issuer forms
+// use the configured issuer for the account key.
 func (c *Client) checkClaims(claims map[string]any, expect Expectations) error {
 	iss, _ := claims["iss"].(string)
-	if !MatchIssuer(c.settings.Issuer, iss, c.settings.SchemelessIssuer) {
+	if !MatchIssuer(c.settings.Issuer, iss, c.settings.Google) {
 		return fmt.Errorf("%w: iss %q does not match the issuer", ErrOtherGrant, iss)
 	}
 	if err := checkClient(claims, c.settings.ClientID); err != nil {
@@ -323,11 +318,7 @@ func audienceContains(aud any, clientID string) bool {
 	return false
 }
 
-// checkClient requires aud to include the client ID, and azp, when the
-// provider sends one, to be the client ID. Other audiences are accepted:
-// Zitadel lists the project and its other clients, Oracle its issuer, and a
-// Keycloak mapper any client. The plugin reads ID tokens only from answers to
-// its own token requests, so one with more audiences is still its own.
+// checkClient requires aud to include the client ID and any azp to match it.
 func checkClient(claims map[string]any, clientID string) error {
 	if !slices.Contains(audiences(claims["aud"]), clientID) {
 		return fmt.Errorf("%w: aud does not include the client ID", ErrOtherGrant)

@@ -765,7 +765,9 @@ func (idp *IdP) issueTokens(w http.ResponseWriter, g *grant, withIDToken, withRe
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_grant"})
 		return
 	}
-	response := map[string]any{"access_token": "at-" + randomString(), "token_type": "Bearer", "expires_in": 300}
+	access := "at-" + randomString()
+	idp.access[access] = g
+	response := map[string]any{"access_token": access, "token_type": "Bearer", "expires_in": 300}
 	if withIDToken {
 		now := time.Now()
 		claims := map[string]any{
@@ -807,10 +809,6 @@ func (idp *IdP) issueTokens(w http.ResponseWriter, g *grant, withIDToken, withRe
 	}
 	if idp.MutateTokenResponse != nil {
 		idp.MutateTokenResponse(response)
-	}
-	// Userinfo honors the access token as it was sent.
-	if access, ok := response["access_token"].(string); ok {
-		idp.access[access] = g
 	}
 	writeJSON(w, http.StatusOK, response)
 }

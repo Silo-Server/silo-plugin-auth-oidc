@@ -2,7 +2,6 @@ package provider
 
 import (
 	"fmt"
-	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -333,39 +332,14 @@ func (c Config) grantMismatch(claims map[string]any, storedClientID string) stri
 		return "the stored ID token is missing or unreadable, so the issuer and client of the stored refresh token are unknown;" +
 			" the account is checked again after " + again
 	case !oidc.MatchIssuer(c.Issuer, iss, c.isGoogle()):
-		message := "the stored refresh token comes from another issuer than the configured Issuer URL;" +
-			" the account is checked again after the setting is restored"
-		if c.keepsAccountKey(claims) {
-			return message + " or " + again
-		}
-		return message + "; a sign-in at the configured issuer gets another account key and leaves this one unchecked"
+		return "the stored refresh token comes from another issuer than the configured Issuer URL;" +
+			" the account is checked again after the setting is restored. A sign-in with a different account key leaves this account unchecked"
 	case storedClientID == "":
 		return "the stored grant does not identify a unique Client ID, so the account is checked again after " + again
 	default:
 		return "the stored refresh token was issued to another client than the configured Client ID;" +
 			" the account is checked again after the setting is restored or " + again
 	}
-}
-
-// keepsAccountKey reports whether a sign-in at the configured issuer would
-// get the account key of the stored ID token. It does only when the key is
-// Entra's tid and oid and the configured issuer is the same tenant, written
-// in another form; a Microsoft issuer names its tenant in the path. In doubt
-// the answer is false, so the log never promises a sign-in that would get
-// another key.
-func (c Config) keepsAccountKey(claims map[string]any) bool {
-	before, err := externalSubject(c, claims)
-	if err != nil {
-		return false
-	}
-	moved := maps.Clone(claims)
-	moved["iss"] = c.Issuer
-	after, err := externalSubject(c, moved)
-	if err != nil || before != after {
-		return false
-	}
-	tid, _ := claims["tid"].(string)
-	return tid != "" && strings.Contains(c.Issuer, "/"+tid+"/")
 }
 
 // issuedByGoogle reports whether ID token claims name Google as the issuer,
@@ -417,13 +391,13 @@ func (c Config) RequestedScopes() []string {
 
 func (c Config) clientSettings() oidc.Settings {
 	return oidc.Settings{
-		Issuer:           c.Issuer,
-		ClientID:         c.ClientID,
-		ClientSecret:     c.ClientSecret,
-		TokenAuthMethod:  c.TokenAuthMethod,
-		AllowHS256:       c.AllowHS256,
-		CAPEM:            c.CAPEM,
-		SchemelessIssuer: c.isGoogle(),
+		Issuer:          c.Issuer,
+		ClientID:        c.ClientID,
+		ClientSecret:    c.ClientSecret,
+		TokenAuthMethod: c.TokenAuthMethod,
+		AllowHS256:      c.AllowHS256,
+		CAPEM:           c.CAPEM,
+		Google:          c.isGoogle(),
 	}
 }
 

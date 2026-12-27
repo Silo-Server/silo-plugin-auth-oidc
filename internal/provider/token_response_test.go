@@ -44,29 +44,62 @@ func TestTokenResponseRequiresBearerCredentials(t *testing.T) {
 	requireStatus(t, checkAccount(t, p, account), pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_ACTIVE)
 }
 
-func TestTokenResponseWithoutUserinfo(t *testing.T) {
+// An incompatible refresh must preserve a rotated grant so the next check
+// can still enforce the group rule.
+func TestIncompatibleRefreshBoundsSessionUntilRecovery(t *testing.T) {
 	idp := newIdP(t)
-	idp.Set(func(idp *oidctest.IdP) {
-		idp.MutateDiscovery = func(d map[string]any) { delete(d, "userinfo_endpoint") }
+	idp.Set(func(i *oidctest.IdP) {
+		i.RotateRefreshTokens, i.OmitIDTokenOnRefresh = true, true
+		i.Users["alice"].UserinfoClaims = map[string]any{"groups": []any{"silo-users"}}
 	})
-	p := newProvider(t, baseSettings(idp))
+	p := newProvider(t, groupsSettings(idp))
 	account := signIn(t, p, idp, "alice").account
 	requireAccount(t, account)
-	// An answer without any token confirms nothing.
-	idp.Set(func(idp *oidctest.IdP) {
-		idp.EmptyRefreshAnswer = true
-		idp.MutateTokenResponse = func(r map[string]any) { delete(r, "access_token"); delete(r, "id_token") }
+	idp.Set(func(i *oidctest.IdP) {
+		i.Users["alice"].UserinfoClaims["groups"] = []any{}
+		i.MutateTokenResponse = func(r map[string]any) { delete(r, "token_type") }
 	})
-	requireDenial(t, signIn(t, p, idp, "alice").account, pluginv1.AuthDenial_AUTH_DENIAL_PROVIDER_UNAVAILABLE, "access_token")
-	resp := checkAccount(t, p, account)
-	requireStatus(t, resp, statusUnsupported)
-	if storedRefreshToken(resp.GetAccount()) != storedRefreshToken(account) {
-		t.Error("lost the current grant on an empty response")
+	for range 2 {
+		resp := checkAccount(t, p, account)
+		requireStatus(t, resp, statusUnsupported)
+		requireRotated(t, account, resp)
+		if resp.GetAccount().GetExternalSubject() != "" {
+			t.Fatal("unusable response confirmed an account")
+		}
+		account.RefreshState = resp.GetAccount().GetRefreshState()
 	}
-	idp.Set(func(idp *oidctest.IdP) {
-		idp.EmptyRefreshAnswer = false
-		idp.OmitIDTokenOnRefresh = true
-		idp.MutateTokenResponse = func(r map[string]any) { r["access_token"] = " " }
-	})
-	requireStatus(t, checkAccount(t, p, account), statusUnsupported)
+	idp.Set(func(i *oidctest.IdP) { i.MutateTokenResponse = nil })
+	recheck(t, p, account, statusNotPermitted)
+}
+
+// An answer to a refresh that has no usable access token confirms nothing. But
+// when it brings no other refresh token, the stored one is still current, so
+// the outcome is known and a revocation after it still counts as one.
+func TestUnusableRefreshAnswerDoesNotHideARevocation(t *testing.T) {
+	for name, set := range map[string]func(idp *oidctest.IdP){
+		"empty answer": func(idp *oidctest.IdP) { idp.EmptyRefreshAnswer = true },
+		"same refresh token": func(idp *oidctest.IdP) {
+			idp.EchoRefreshToken = true
+			idp.MutateTokenResponse = func(r map[string]any) { delete(r, "access_token") }
+		},
+		"no refresh token": func(idp *oidctest.IdP) {
+			idp.OmitRefreshToken = true
+			idp.MutateTokenResponse = func(r map[string]any) { r["token_type"] = "DPoP" }
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			idp := newIdP(t)
+			p := newProvider(t, withLifetime(groupsSettings(idp), "30d"))
+			account := signIn(t, p, idp, "alice").account
+			requireAccount(t, account)
+			stored := storedRefreshToken(account)
+			idp.Set(set)
+			recheck(t, p, account, statusUnsupported)
+			if storedRefreshToken(account) != stored {
+				t.Fatal("the stored refresh token was not kept")
+			}
+			idp.Revoke()
+			recheck(t, p, account, statusNotPermitted)
+		})
+	}
 }

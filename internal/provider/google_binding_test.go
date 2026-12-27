@@ -214,12 +214,6 @@ func TestCheckAccountRefusesAStateWhoseSubjectsDisagree(t *testing.T) {
 func TestGrantMismatchNamesTheSettingAndTheRemedy(t *testing.T) {
 	stored := map[string]any{"iss": "https://idp.example", "aud": "silo", "sub": "alice-sub"}
 	google := map[string]any{"iss": "accounts.google.com", "aud": "silo", "sub": "alice-sub"}
-	const (
-		v1          = "https://sts.windows.net/tenant-1/"
-		v2          = "https://login.microsoftonline.com/tenant-1/v2.0"
-		otherTenant = "https://login.microsoftonline.com/tenant-2/v2.0"
-	)
-	entra := map[string]any{"iss": v1, "aud": "silo", "sub": "pairwise", "tid": "tenant-1", "oid": "object-1"}
 	for _, tt := range []struct {
 		name   string
 		cfg    Config
@@ -230,24 +224,7 @@ func TestGrantMismatchNamesTheSettingAndTheRemedy(t *testing.T) {
 		// A sign-in at the new issuer is keyed by that issuer, so it does
 		// not bring the old account's check back.
 		{"issuer changed", Config{Issuer: "https://other.example", ClientID: "silo", RequestOfflineAccess: true}, stored,
-			[]string{"Issuer URL", "the setting is restored", "gets another account key"}, "signs in again"},
-		// Entra's key is tid plus oid, whichever form the issuer is written in.
-		{"Entra issuer written in another form", Config{Issuer: v2, ClientID: "silo", RequestOfflineAccess: true, SubjectMode: SubjectAuto}, entra,
-			[]string{"Issuer URL", "the setting is restored or the person signs in again"}, "another account key"},
-		{"Entra issuer written in another form with offline access off", Config{Issuer: v2, ClientID: "silo", SubjectMode: SubjectAuto}, entra,
-			[]string{"the setting is restored or Request offline access is turned on and the person signs in again"}, "another account key"},
-		// Another tenant has other tid and oid values, so the key changes.
-		{"Entra issuer of another tenant", Config{Issuer: otherTenant, ClientID: "silo", RequestOfflineAccess: true, SubjectMode: SubjectAuto}, entra,
-			[]string{"Issuer URL", "the setting is restored", "gets another account key"}, "signs in again"},
-		// The stored token gives no key under the Account key setting, so a
-		// sign-in cannot be said to keep it.
-		{"issuer changed and the stored token has no tid or oid",
-			Config{Issuer: "https://other.example", ClientID: "silo", RequestOfflineAccess: true, SubjectMode: SubjectEntra}, stored,
-			[]string{"gets another account key"}, "signs in again"},
-		// A sign-in at Entra is keyed by tid and oid, which the stored token
-		// of another provider does not have.
-		{"moved from another provider to Entra", Config{Issuer: v2, ClientID: "silo", RequestOfflineAccess: true, SubjectMode: SubjectAuto}, stored,
-			[]string{"gets another account key"}, "signs in again"},
+			[]string{"Issuer URL", "the setting is restored", "different account key"}, "signs in again"},
 		{"ambiguous legacy grant", Config{Issuer: "https://idp.example", ClientID: "silo", RequestOfflineAccess: true},
 			map[string]any{"iss": "https://idp.example", "aud": []any{"silo", "second"}, "sub": "alice-sub"},
 			[]string{"unique Client ID", "signs in again"}, "setting is restored"},

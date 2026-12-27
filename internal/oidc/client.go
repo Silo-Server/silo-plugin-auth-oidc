@@ -20,11 +20,11 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	jose "github.com/go-jose/go-jose/v4"
 )
@@ -133,17 +133,8 @@ var knownOAuthErrors = []string{
 	"invalid_authorization_details", "invalid_dpop_proof", "use_dpop_nonce",
 }
 
-// providerTokenErrors are token endpoint codes outside those documents that
-// providers define for the code or refresh grant, taken from their
-// documentation or source. They are fixed words, so they are as safe to report
-// as the standard ones, and they tell the operator what the provider objects
-// to: Google's account restrictions (admin_policy_enforced, org_internal),
-// Keycloak's refusal of offline tokens for the user or client (not_allowed),
-// Microsoft Entra ID's invalid_resource, and Auth0's mfa_required for a
-// refresh.
-var providerTokenErrors = []string{
-	"admin_policy_enforced", "org_internal", "not_allowed", "invalid_resource", "mfa_required",
-}
+// googleTokenErrors are fixed account restriction codes from Google's token endpoint.
+var googleTokenErrors = []string{"admin_policy_enforced", "org_internal"}
 
 // Settings configure a Client. Issuer is compared byte for byte with the
 // discovery document and the iss claim; it is never normalized.
@@ -156,10 +147,9 @@ type Settings struct {
 	AllowHS256 bool
 	// CAPEM adds PEM certificates to the system roots for every request.
 	CAPEM string
-	// SchemelessIssuer also accepts ID tokens whose iss is the issuer without
-	// its https:// prefix, which Google documents for its own ID tokens. Only
-	// Google's issuer sets it.
-	SchemelessIssuer bool
+	// Google enables Google's ID token issuer alias and token endpoint rules.
+	// Only the exact Google issuer sets it.
+	Google bool
 }
 
 // Discovery is the subset of the OpenID Provider metadata the client uses.
@@ -608,8 +598,7 @@ func (c *Client) JWKS(ctx context.Context, force bool) (*KeySet, error) {
 // Prepare loads discovery and the signing keys, so the calls that follow do
 // not wait on them. A caller with a deadline runs it before deciding whether
 // enough time is left for a grant it cannot take back. It passes the returned
-// keys on to those calls: a provider may forbid caching them, as Keycloak and
-// Authelia do, and then the client keeps no copy.
+// keys on to those calls even when the provider forbids caching them.
 func (c *Client) Prepare(ctx context.Context) (*KeySet, error) {
 	if _, err := c.Discovery(ctx); err != nil {
 		return nil, err
@@ -820,10 +809,11 @@ func (c *Client) ProbeClientAuth(ctx context.Context, redirectURI string) (Probe
 	}
 }
 
-// bearerToken matches an access token that can follow "Bearer " in a header.
-// RFC 6750 section 2.1 allows fewer characters, but Salesforce's access tokens
-// contain "!".
-var bearerToken = regexp.MustCompile(`^[!-~]+$`)
+// Access tokens are opaque. Reject whitespace and control characters before
+// putting a credential in an HTTP header or extending Google's refresh lifetime.
+func invalidTokenChar(r rune) bool {
+	return unicode.IsSpace(r) || unicode.IsControl(r)
+}
 
 func (c *Client) token(ctx context.Context, form url.Values) (*TokenResponse, error) {
 	doc, err := c.Discovery(ctx)
@@ -850,7 +840,8 @@ func (c *Client) token(ctx context.Context, form url.Values) (*TokenResponse, er
 		if code == "" && statusCode == http.StatusUnauthorized {
 			code = "invalid_client"
 		}
-		if !slices.Contains(knownOAuthErrors, code) && !slices.Contains(providerTokenErrors, code) {
+		googleRestriction := c.settings.Google && slices.Contains(googleTokenErrors, code)
+		if !slices.Contains(knownOAuthErrors, code) && !googleRestriction {
 			code = "unknown_error"
 		}
 		return nil, &OAuthError{
@@ -860,21 +851,16 @@ func (c *Client) token(ctx context.Context, form url.Values) (*TokenResponse, er
 	}
 	var token TokenResponse
 	unreadable := json.Unmarshal(body, &token) != nil
+	needsBearer := c.settings.Google || doc.UserinfoEndpoint != ""
 	switch {
 	case unreadable:
 		err = fmt.Errorf("%w: invalid token response", ErrIncompatibleResponse)
-	case doc.UserinfoEndpoint == "":
-		// Nothing uses the access token then, and Azure AD B2C sends one only
-		// when the scopes name a resource. An answer without any token still
-		// confirms nothing.
-		if strings.TrimSpace(token.AccessToken) == "" && token.IDToken == "" {
-			err = fmt.Errorf("%w: the token response has neither an id_token nor an access_token", ErrIncompatibleResponse)
-		}
-	case !strings.EqualFold(token.TokenType, "Bearer"):
-		// Never send another type of token as Bearer (RFC 6749 section 7.1).
+	case needsBearer && !strings.EqualFold(token.TokenType, "Bearer"):
 		err = fmt.Errorf("%w: missing or unsupported token_type", ErrIncompatibleResponse)
-	case !bearerToken.MatchString(token.AccessToken):
+	case needsBearer && (token.AccessToken == "" || strings.ContainsFunc(token.AccessToken, invalidTokenChar)):
 		err = fmt.Errorf("%w: missing or invalid bearer access_token", ErrIncompatibleResponse)
+	case strings.TrimSpace(token.AccessToken) == "" && token.IDToken == "":
+		err = fmt.Errorf("%w: the token response has neither an id_token nor an access_token", ErrIncompatibleResponse)
 	}
 	if err != nil {
 		if unreadable && token.RefreshToken == "" {

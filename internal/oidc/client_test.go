@@ -235,7 +235,7 @@ func TestMatchIssuer(t *testing.T) {
 }
 
 func TestCheckClaimsKeepsTheExactIssuer(t *testing.T) {
-	client := &Client{settings: Settings{Issuer: GoogleIssuer, ClientID: "silo", SchemelessIssuer: true}}
+	client := &Client{settings: Settings{Issuer: GoogleIssuer, ClientID: "silo", Google: true}}
 	now := time.Now()
 	claims := map[string]any{
 		"iss": "accounts.google.com", "aud": "silo", "sub": "123",

@@ -123,34 +123,19 @@ func TestGoogleReauthenticationNeedsInvalidGrant(t *testing.T) {
 	}
 }
 
-// A provider's own fixed error words reach the log, where they tell the
-// operator what the provider objects to. Any other word stays redacted.
-func TestProviderTokenErrorCodesAreReported(t *testing.T) {
+// Google-specific restriction codes are private to Google's token endpoint.
+func TestGoogleRestrictionCodesAreRedactedAtOtherIssuers(t *testing.T) {
 	idp := newIdP(t)
 	var logs bytes.Buffer
-	p := newProviderWithLog(t, withLifetime(baseSettings(idp), "30d"), &logs)
+	p := newProviderWithLog(t, baseSettings(idp), &logs)
 	account := signIn(t, p, idp, "alice").account
 	requireAccount(t, account)
-	for _, code := range []string{"not_allowed", "invalid_resource", "mfa_required"} {
+	for _, code := range []string{"admin_policy_enforced", "org_internal"} {
 		logs.Reset()
 		idp.Set(func(idp *oidctest.IdP) { idp.RefreshError = code })
-		requireStatus(t, checkAccount(t, p, account), pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNAVAILABLE)
-		if !strings.Contains(logs.String(), code) {
-			t.Errorf("the log does not name %s: %q", code, logs.String())
-		}
-	}
-	// Only the exact word passes: not another case, and not a listed word
-	// with text before or after it. Two words that no provider in the README
-	// sends for these grants are not on the list either.
-	for _, word := range []string{
-		"Not_Allowed", "not_allowed: echoed-text", "echoed-not_allowed", "not_allowed_too",
-		"request_forbidden", "token_inactive",
-	} {
-		logs.Reset()
-		idp.Set(func(idp *oidctest.IdP) { idp.RefreshError = word })
-		requireStatus(t, checkAccount(t, p, account), pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNAVAILABLE)
-		if log := logs.String(); !strings.Contains(log, "unknown_error") || strings.Contains(log, "llowed") || strings.Contains(log, word) {
-			t.Errorf("%q, a word outside the lists, was not redacted: %q", word, log)
+		requireStatus(t, checkAccount(t, p, account), statusUnavailable)
+		if !strings.Contains(logs.String(), "unknown_error") || strings.Contains(logs.String(), code) {
+			t.Errorf("unexpected token error in log: %q", logs.String())
 		}
 	}
 }
