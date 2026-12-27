@@ -330,12 +330,12 @@ func (p *Provider) ExchangeCode(ctx context.Context, req *pluginv1.ExchangeCodeR
 	if err != nil {
 		return p.denyFor("code exchange", err), nil
 	}
-	idClaims, err := client.VerifyIDToken(ctx, token.IDToken, oidc.Expectations{Nonce: nonce, CheckNonce: true})
+	idClaims, keys, err := client.VerifyIDTokenAndKeys(ctx, token.IDToken, oidc.Expectations{Nonce: nonce, CheckNonce: true})
 	if err != nil {
 		return p.denyFor("id_token", err), nil
 	}
 	sub, _ := idClaims["sub"].(string)
-	claims, err := p.withUserInfo(ctx, client, token.AccessToken, sub, idClaims, nil)
+	claims, err := p.withUserInfo(ctx, client, token.AccessToken, sub, idClaims, keys)
 	if err != nil {
 		return p.denyFor("userinfo", err), nil
 	}
@@ -372,7 +372,7 @@ func (p *Provider) ExchangeCode(ctx context.Context, req *pluginv1.ExchangeCodeR
 }
 
 // withUserInfo fetches userinfo when the provider has an endpoint and merges
-// it over the ID token claims. keys are those loaded for this check, if any.
+// it over the ID token claims. keys belong to this sign-in or check only.
 func (p *Provider) withUserInfo(ctx context.Context, client *oidc.Client, accessToken, sub string, idClaims map[string]any, keys *oidc.KeySet) (map[string]any, error) {
 	doc, err := client.Discovery(ctx)
 	if err != nil {
@@ -551,12 +551,13 @@ func (p *Provider) CheckAccount(ctx context.Context, req *pluginv1.CheckAccountR
 	if freshIDToken {
 		expect := state.refreshExpectations(idClaims)
 		expect.Keys = keys
-		verified, err := client.VerifyIDToken(ctx, token.IDToken, expect)
+		verified, verifiedKeys, err := client.VerifyIDTokenAndKeys(ctx, token.IDToken, expect)
 		if err != nil {
 			p.logger.Warn("account check: refreshed id_token rejected", "error", err)
 			return p.checkWithState(checkFailureStatus(err), nil, state)
 		}
 		claims = verified
+		keys = verifiedKeys
 		state.idToken = token.IDToken
 	}
 	claims, err = p.withUserInfo(ctx, client, token.AccessToken, stored.sub, claims, keys)

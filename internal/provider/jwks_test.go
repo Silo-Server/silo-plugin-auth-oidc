@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -51,6 +52,59 @@ func TestGoogleCheckDoesNotRedeemWithExpiredKeys(t *testing.T) {
 	}
 	idp.Set(func(idp *oidctest.IdP) { idp.JWKSStatus = 0 })
 	requireStatus(t, checkAccount(t, p, account), pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_ACTIVE)
+}
+
+func TestSignedUserinfoSharesKeysOnlyWithinSignIn(t *testing.T) {
+	for _, directive := range []string{"no-cache", "no-store"} {
+		t.Run(directive, func(t *testing.T) {
+			idp := newIdP(t)
+			idp.Set(func(idp *oidctest.IdP) {
+				idp.SignedUserinfo = true
+				idp.JWKSHeaders = http.Header{"Cache-Control": {directive}}
+				// The keys become unavailable after the ID token checks out.
+				idp.MutateUserinfo = func(map[string]any) { idp.JWKSStatus = http.StatusServiceUnavailable }
+			})
+			p := newProvider(t, baseSettings(idp))
+			requireAccount(t, signIn(t, p, idp, "alice").account)
+			requireDenial(t, signIn(t, p, idp, "bob").account, pluginv1.AuthDenial_AUTH_DENIAL_PROVIDER_UNAVAILABLE, "jwks")
+			if keys, info := idp.Counts(); keys != 2 || info != 1 {
+				t.Errorf("JWKS fetched %d times, UserInfo %d times, want 2 and 1", keys, info)
+			}
+		})
+	}
+}
+
+func TestSignedUserinfoRotatesKeyDuringSignIn(t *testing.T) {
+	idp := newIdP(t)
+	userinfo := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		idp.RotateKey(jose.ES256)
+		w.Header().Set("Content-Type", "application/jwt")
+		_, _ = w.Write([]byte(idp.Sign(map[string]any{"iss": idp.Issuer, "aud": idp.ClientID, "sub": "alice-sub"})))
+	}))
+	t.Cleanup(userinfo.Close)
+	idp.Set(func(idp *oidctest.IdP) {
+		idp.JWKSHeaders = http.Header{"Cache-Control": {"no-store"}}
+		idp.MutateDiscovery = func(doc map[string]any) { doc["userinfo_endpoint"] = userinfo.URL }
+	})
+	p := newProvider(t, baseSettings(idp))
+	requireAccount(t, signIn(t, p, idp, "alice").account)
+	if hits, _ := idp.Counts(); hits != 2 {
+		t.Errorf("JWKS fetched %d times, want 2 after rotation", hits)
+	}
+}
+
+func TestHS256SignInWithSignedUserinfoNeedsNoJWKS(t *testing.T) {
+	idp := newIdP(t)
+	idp.Set(func(idp *oidctest.IdP) {
+		idp.HS256, idp.SignedUserinfo = true, true
+		idp.JWKSStatus = http.StatusServiceUnavailable
+	})
+	cfg := baseSettings(idp)
+	cfg.connection["allow_hs256"] = true
+	requireAccount(t, signIn(t, newProvider(t, cfg), idp, "alice").account)
+	if hits, _ := idp.Counts(); hits != 0 {
+		t.Errorf("JWKS fetched %d times for HS256, want 0", hits)
+	}
 }
 
 func TestSignInSkipsJWKSEntriesThePluginCannotUse(t *testing.T) {
