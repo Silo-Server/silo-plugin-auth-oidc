@@ -239,7 +239,7 @@
             "label": "Prompt",
             "control": "ADMIN_FORM_CONTROL_SELECT",
             "default_value": "",
-            "description": "Asks the provider to show its login, account picker, or consent screen on every sign-in; a prompt Silo sends when linking or switching accounts replaces it. Google offers no way to force a login, so Silo asks it for the account picker instead.",
+            "description": "Silo can override this prompt when linking or switching accounts. For Google, \"Always ask for credentials\" requests the account picker. With Google offline access enabled, linking always requests consent. Switching accounts also requests consent if you choose \"Always ask for consent\".",
             "options": [
               {
                 "value": "",
