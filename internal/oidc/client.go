@@ -930,10 +930,29 @@ func (c *Client) UserInfo(ctx context.Context, accessToken, expectedSubject stri
 		return nil, fmt.Errorf("%w: userinfo response is not JSON: %v", ErrConfig, err)
 	}
 	sub, _ := claims["sub"].(string)
-	if sub == "" || sub != expectedSubject {
+	// An unusable answer cannot establish that the account changed.
+	// Only an actual mismatch can trigger a host revocation.
+	if !validUserInfoSubject(sub) {
+		return nil, fmt.Errorf("%w: userinfo has no usable sub", ErrConfig)
+	}
+	if sub != expectedSubject {
 		return nil, ErrSubjectMismatch
 	}
 	return claims, nil
+}
+
+// OIDC Core section 2 limits subject identifiers to 255 ASCII characters.
+// Compare the original value exactly once it is usable.
+func validUserInfoSubject(sub string) bool {
+	if len(sub) > 255 || strings.TrimSpace(sub) == "" {
+		return false
+	}
+	for _, ch := range sub {
+		if ch < ' ' || ch > '~' {
+			return false
+		}
+	}
+	return true
 }
 
 func (c *Client) getJSON(ctx context.Context, rawURL string, target any) error {

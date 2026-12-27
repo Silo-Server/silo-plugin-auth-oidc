@@ -143,6 +143,8 @@ type IdP struct {
 	MutateDiscovery func(doc map[string]any)
 	// SignedUserinfo answers userinfo as an application/jwt.
 	SignedUserinfo bool
+	// MutateUserinfo edits the final claims before encoding or signing.
+	MutateUserinfo func(claims map[string]any)
 	// UserinfoStatus, when set, is returned by userinfo instead of claims.
 	UserinfoStatus int
 	// UserinfoDelay holds each userinfo answer back, or until the client
@@ -853,6 +855,11 @@ func (idp *IdP) handleUserinfo(w http.ResponseWriter, r *http.Request) {
 	if idp.SignedUserinfo {
 		claims["iss"] = idp.Issuer
 		claims["aud"] = idp.ClientID
+	}
+	if idp.MutateUserinfo != nil {
+		idp.MutateUserinfo(claims)
+	}
+	if idp.SignedUserinfo {
 		w.Header().Set("Content-Type", "application/jwt")
 		_, _ = w.Write([]byte(idp.sign(claims)))
 		return
