@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"strings"
 	"testing"
 
 	pluginv1 "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginproto/silo/plugin/v1"
@@ -171,6 +172,35 @@ func TestRefreshedIDTokenForAnotherGrant(t *testing.T) {
 			idp.Set(func(idp *oidctest.IdP) { idp.MutateIDToken = nil })
 			recheck(t, p, account, statusActive)
 			leaveGroups(idp, "alice")
+			recheck(t, p, account, statusNotPermitted)
+		})
+	}
+}
+
+// OIDC Core limits sub to 255 ASCII characters, but authentik can send the
+// username, and a sub that is the same in the ID token and in userinfo is the
+// same person whatever it is made of.
+func TestSubjectBeyondTheSpecification(t *testing.T) {
+	for _, tt := range []struct {
+		name, sub string
+		signed    bool
+	}{
+		{"not ASCII", "jos\u00e9", false},
+		{"not ASCII, signed userinfo", "\u5c71\u7530", true},
+		{"longer than 255 characters", strings.Repeat("a", 300), false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			idp := newIdP(t)
+			idp.AddUser("jose", &oidctest.User{Subject: tt.sub, IDTokenClaims: map[string]any{"groups": []any{"silo-users"}}})
+			idp.Set(func(idp *oidctest.IdP) { idp.RotateRefreshTokens, idp.SignedUserinfo = true, tt.signed })
+			p := newProvider(t, groupsSettings(idp))
+			account := signIn(t, p, idp, "jose").account
+			requireAccount(t, account)
+			if got, want := account.GetExternalSubject(), idp.Issuer+"|"+tt.sub; got != want {
+				t.Errorf("external_subject = %q, want %q", got, want)
+			}
+			recheck(t, p, account, statusActive)
+			leaveGroups(idp, "jose")
 			recheck(t, p, account, statusNotPermitted)
 		})
 	}

@@ -966,19 +966,22 @@ func (c *Client) UserInfo(ctx context.Context, accessToken, expectedSubject stri
 		return nil, fmt.Errorf("%w: userinfo response is not JSON: %v", ErrConfig, err)
 	}
 	sub, _ := claims["sub"].(string)
-	// An unusable answer cannot establish that the account changed.
-	// Only an actual mismatch can trigger a host revocation.
-	if !validUserInfoSubject(sub) {
+	switch {
+	case sub != "" && sub == expectedSubject:
+		return claims, nil
+	case !validUserInfoSubject(sub):
+		// An unusable answer cannot establish that the account changed.
+		// Only an actual mismatch can trigger a host revocation.
 		return nil, fmt.Errorf("%w: userinfo has no usable sub", ErrConfig)
-	}
-	if sub != expectedSubject {
+	default:
 		return nil, ErrSubjectMismatch
 	}
-	return claims, nil
 }
 
-// OIDC Core section 2 limits subject identifiers to 255 ASCII characters.
-// Compare the original value exactly once it is usable.
+// validUserInfoSubject tells a sub that names somebody else from an unusable
+// one. OIDC Core section 2 limits subject identifiers to 255 ASCII characters.
+// A provider may exceed that, as authentik does for a username such as "josé",
+// so a sub that equals the ID token's is never held to it.
 func validUserInfoSubject(sub string) bool {
 	if len(sub) > 255 || strings.TrimSpace(sub) == "" {
 		return false
