@@ -17,6 +17,7 @@ func TestGoogleTestingLifetimeGuidance(t *testing.T) {
 		{"standard scopes", "openid email profile", "", false},
 		{"userinfo aliases", identity, "", false},
 		{"extra scope without cap", extra, "", true},
+		{"extra scope with a shorter cap", extra, "6d", true},
 		{"extra scope with cap", extra, "7d", true},
 		{"extra scope with a longer cap", extra, "30d", true},
 		{"scopes reduced with old cap", identity, "7d", false},
@@ -32,12 +33,9 @@ func TestGoogleTestingLifetimeGuidance(t *testing.T) {
 			if strings.Contains(msg, "in Testing") != tt.testingCap {
 				t.Errorf("want the Testing limit named=%v in %q", tt.testingCap, msg)
 			}
-			wantSetCap := tt.testingCap && tt.maxLifetime == ""
+			wantSetCap := tt.testingCap && tt.maxLifetime != "7d"
 			if strings.Contains(msg, "set Refresh token absolute lifetime to 7d") != wantSetCap {
 				t.Errorf("want set-7d prompt=%v in %q", wantSetCap, msg)
-			}
-			if wantAtMost := tt.testingCap && tt.maxLifetime == "30d"; strings.Contains(msg, "at most 7d") != wantAtMost {
-				t.Errorf("want at-most-7d note=%v in %q", wantAtMost, msg)
 			}
 			if wantCovers := tt.testingCap && tt.maxLifetime == "7d"; strings.Contains(msg, "That covers") != wantCovers {
 				t.Errorf("want the cap confirmed=%v in %q", wantCovers, msg)
@@ -173,10 +171,10 @@ func TestGoogleLifetimeNoteBoundaries(t *testing.T) {
 			"Refresh token lifetime is 180d", "longer than Google's six months"},
 		{"a cap of 8d is above the Testing limit", func(c map[string]any) {
 			c["scopes"], c["refresh_token_max_lifetime"] = calendar, "8d"
-		}, "at most 7d", "That covers"},
-		{"a cap of 7d is not", func(c map[string]any) {
-			c["scopes"], c["refresh_token_max_lifetime"] = calendar, "7d"
-		}, "That covers", "at most 7d"},
+		}, "set Refresh token absolute lifetime to 7d", "That covers"},
+		{"168 hours equals the Testing limit", func(c map[string]any) {
+			c["scopes"], c["refresh_token_max_lifetime"] = calendar, "168h"
+		}, "That covers", "set Refresh token absolute lifetime to 7d"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := baseSettings(idp)

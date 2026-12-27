@@ -276,14 +276,12 @@ func (p *Provider) TestConnection(ctx context.Context, req *pluginv1.AuthTestCon
 				strings.TrimSpace(cfg.lifetimeInputs[labelRefreshMaxLifetime]))
 		}
 		switch {
-		case extraGoogleScopes && cfg.RefreshTokenMaxLifetime > googleTestingLifetime:
-			scopeMessage += " For an External project in Testing, Google ends refresh tokens for these scopes 7 days after consent," +
-				" so Refresh token absolute lifetime should be at most 7d."
-		case extraGoogleScopes && cfg.RefreshTokenMaxLifetime > 0:
+		case extraGoogleScopes && cfg.RefreshTokenMaxLifetime == googleTestingLifetime:
 			scopeMessage += " That covers an External project in Testing, where Google ends refresh tokens for these scopes 7 days after consent."
 		case extraGoogleScopes:
-			scopeMessage += " If the project has user type External and is in Testing, set Refresh token absolute lifetime to 7d:" +
-				" with these scopes Google ends refresh tokens 7 days after consent, and without the cap expiry can look like a revocation."
+			scopeMessage += " If the project has user type External and is in Testing, set Refresh token absolute lifetime to 7d." +
+				" With these scopes Google ends refresh tokens 7 days after consent. A shorter cap can hide revocations." +
+				" A longer or missing cap can make expiry look like a revocation."
 		case cfg.RefreshTokenMaxLifetime > 0:
 			scopeMessage += " Google sets no such limit for openid, email and profile, so the cap serves only tokens saved while Silo asked for more."
 		}
@@ -327,14 +325,8 @@ func (p *Provider) TestConnection(ctx context.Context, req *pluginv1.AuthTestCon
 	return run.response(), nil
 }
 
-// Google's documented refresh token limits, as the connection test compares
-// them with the lifetime settings: a token unused for six months may stop
-// working, and an External project in Testing ends tokens for scopes beyond
-// the identity ones seven days after consent.
-const (
-	googleIdleLifetime    = 180 * 24 * time.Hour
-	googleTestingLifetime = 7 * 24 * time.Hour
-)
+// Google may expire a refresh token after six months without use.
+const googleIdleLifetime = 180 * 24 * time.Hour
 
 // googleIdentityScope returns the discovery name for a scope exempt from
 // Google's seven-day Testing limit, or an empty string for any other scope.

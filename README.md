@@ -336,6 +336,8 @@ set it to `7d` because
 [Google expires those refresh tokens seven days after consent](https://support.google.com/cloud/answer/15549945?hl=en).
 The plugin records this cap on each Google token when saving or re-checking
 it, so a marked token stays protected even after the setting is cleared.
+If the recorded cap was shorter than seven days, the plugin keeps it until
+a successful refresh at least seven days after the grant.
 
 The cap has a cost. While it is set, a refusal more than seven days after a
 person's last consent counts as expiry, so a revocation after that goes

@@ -56,6 +56,8 @@ const (
 	// refreshExpiryMargin treats a refresh token this close to its expiry as
 	// expired, so a check does not race the provider's clock.
 	refreshExpiryMargin = time.Minute
+	// External Google projects in Testing can issue seven-day grants.
+	googleTestingLifetime = 7 * 24 * time.Hour
 )
 
 // googleRestrictions are the errors with which Google refuses a refresh while
@@ -532,9 +534,10 @@ func (p *Provider) CheckAccount(ctx context.Context, req *pluginv1.CheckAccountR
 		// without an access token is no successful refresh, whatever its
 		// status, so it neither restarts that clock nor clears the cap.
 		state.issuedAt = requested
-		if !state.capAt.IsZero() && !requested.Before(state.capAt) {
-			// A successful refresh past the old cap proves this grant
-			// outlived it, for example after the project was published.
+		// A grant may predate a scope reduction. Even if it outlived a
+		// shorter configured cap, it can still expire at the Testing limit.
+		if !state.capAt.IsZero() && !requested.Before(state.capAt) &&
+			!requested.Before(state.grantedAt.Add(googleTestingLifetime)) {
 			state.capAt = time.Time{}
 		}
 	}

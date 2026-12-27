@@ -429,6 +429,38 @@ func TestGoogleTestingCapSurvivesPublishing(t *testing.T) {
 	requireStatus(t, checkAccount(t, published, account), pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_NOT_PERMITTED)
 }
 
+func TestGoogleShortCapSurvivesScopeReduction(t *testing.T) {
+	idp := googleIdP(t)
+	cfg := withMaxLifetime(withLifetime(baseSettings(idp), "180d"), "6d")
+	cfg.connection["scopes"] = "openid email profile https://www.googleapis.com/auth/calendar.readonly"
+	account := signIn(t, newGoogleProvider(t, idp, cfg), idp, "alice").account
+	requireAccount(t, account)
+
+	// The operator reduces scopes. The old grant is still valid on day 6.5,
+	// past the configured cap but inside Google's seven-day Testing limit.
+	age := 6*day + 12*time.Hour
+	stored := withStateFields(t, account, func(fields map[string]any) {
+		grantedAgo(age)(fields)
+		issuedAgo(12 * time.Hour)(fields)
+		fields[refreshCapAt] = fields[refreshCapAt].(float64) - age.Seconds()
+	})
+	cfg.connection["scopes"] = "openid email profile"
+	active := checkAccount(t, newGoogleProvider(t, idp, cfg), stored)
+	requireStatus(t, active, statusActive)
+
+	// After the operator clears the setting, the grant expires normally.
+	expired := withStateFields(t, active.GetAccount(), func(fields map[string]any) {
+		grantedAgo(8 * day)(fields)
+		issuedAgo(36 * time.Hour)(fields)
+		if capAt, ok := fields[refreshCapAt].(float64); ok {
+			fields[refreshCapAt] = capAt - (36 * time.Hour).Seconds()
+		}
+	})
+	p := newGoogleProvider(t, idp, withMaxLifetime(cfg, ""))
+	idp.Set(func(i *oidctest.IdP) { i.RefreshError = "invalid_grant" })
+	requireStatus(t, checkAccount(t, p, expired), statusUnsupported)
+}
+
 // Google's refresh tokens expire after six months without use, and Google
 // documents no rotation, so Refresh token lifetime counts from the last
 // successful refresh.
