@@ -46,7 +46,7 @@ func TestGoogleRefreshReauthentication(t *testing.T) {
 			})
 			resp := checkAccount(t, p, account)
 			requireStatus(t, resp, tc.want)
-			requireStateKeys(t, resp.GetAccount().GetRefreshState(), refreshIDToken, refreshSubject)
+			requireStateKeys(t, resp.GetAccount().GetRefreshState(), refreshIDToken, refreshSubject, refreshClientID)
 		})
 	}
 }

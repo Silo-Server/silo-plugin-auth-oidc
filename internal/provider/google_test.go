@@ -201,7 +201,7 @@ func TestGoogleOfflineAccessTurnedOff(t *testing.T) {
 		if query := mustQuery(t, result.init.GetAuthorizeUrl()); query.Has("access_type") {
 			t.Errorf("sent access_type=%q", query.Get("access_type"))
 		}
-		requireStateKeys(t, result.account.GetRefreshState(), refreshIDToken, refreshSubject)
+		requireStateKeys(t, result.account.GetRefreshState(), refreshIDToken, refreshSubject, refreshClientID)
 	})
 	t.Run("a refusal after a lost answer is a revocation", func(t *testing.T) {
 		idp.Revoke()
@@ -240,7 +240,7 @@ func TestGoogleExplicitConsentDoesNotKeepStaleToken(t *testing.T) {
 	p = newGoogleProvider(t, idp, cfg)
 	next := signIn(t, p, idp, "alice").account
 	requireAccount(t, next)
-	requireStateKeys(t, next.GetRefreshState(), refreshIDToken, refreshSubject)
+	requireStateKeys(t, next.GetRefreshState(), refreshIDToken, refreshSubject, refreshClientID)
 	requireStatus(t, checkAccount(t, p, next), pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNSUPPORTED)
 }
 
@@ -427,7 +427,7 @@ func TestGoogleTestingCapSurvivesPublishing(t *testing.T) {
 	// the previous cap still protects that person from a false revocation.
 	expired := checkAccount(t, published, old)
 	requireStatus(t, expired, pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNSUPPORTED)
-	requireStateKeys(t, expired.GetAccount().GetRefreshState(), refreshIDToken, refreshSubject)
+	requireStateKeys(t, expired.GetAccount().GetRefreshState(), refreshIDToken, refreshSubject, refreshClientID)
 	requireStatus(t, checkAccount(t, published, account), pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_NOT_PERMITTED)
 }
 
@@ -553,7 +553,7 @@ func TestGoogleRefreshTokenExpiresIn(t *testing.T) {
 		p := newProvider(t, baseSettings(idp))
 		account := signIn(t, p, idp, "alice").account
 		requireAccount(t, account)
-		requireStateKeys(t, account.GetRefreshState(), refreshToken, refreshIssuedAt, refreshGrantedAt, refreshIDToken, refreshSubject)
+		requireStateKeys(t, account.GetRefreshState(), refreshToken, refreshIssuedAt, refreshGrantedAt, refreshIDToken, refreshSubject, refreshClientID)
 		idp.Revoke()
 		requireStatus(t, checkAccount(t, p, account), pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNSUPPORTED)
 	})
@@ -923,10 +923,10 @@ func TestAnotherIssuerRecordsNoCap(t *testing.T) {
 	p := newProvider(t, withMaxLifetime(withLifetime(baseSettings(idp), "30d"), "7d"))
 	account := signIn(t, p, idp, "alice").account
 	requireAccount(t, account)
-	requireStateKeys(t, account.GetRefreshState(), refreshToken, refreshIssuedAt, refreshGrantedAt, refreshIDToken, refreshSubject)
+	requireStateKeys(t, account.GetRefreshState(), refreshToken, refreshIssuedAt, refreshGrantedAt, refreshIDToken, refreshSubject, refreshClientID)
 	resp := checkAccount(t, p, account)
 	requireStatus(t, resp, pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_ACTIVE)
-	requireStateKeys(t, resp.GetAccount().GetRefreshState(), refreshToken, refreshIssuedAt, refreshGrantedAt, refreshIDToken, refreshSubject, refreshNonce)
+	requireStateKeys(t, resp.GetAccount().GetRefreshState(), refreshToken, refreshIssuedAt, refreshGrantedAt, refreshIDToken, refreshSubject, refreshClientID, refreshNonce)
 
 	capped := withStateFields(t, account, func(fields map[string]any) {
 		fields[refreshCapAt] = float64(time.Now().Add(-day).Unix())

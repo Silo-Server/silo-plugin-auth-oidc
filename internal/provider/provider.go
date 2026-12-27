@@ -38,6 +38,7 @@ const (
 	refreshCapAt     = "refresh_cap_at"
 	refreshUncertain = "refresh_uncertain"
 	refreshIDToken   = "id_token"
+	refreshClientID  = "client_id"
 	refreshSubject   = "sub"
 	refreshNonce     = "grant_nonce"
 )
@@ -352,7 +353,7 @@ func (p *Provider) ExchangeCode(ctx context.Context, req *pluginv1.ExchangeCodeR
 		p.logger.Debug("sign-in: Google returned no refresh token; whatever refresh state Silo holds for the account is left as it is")
 		return account, nil
 	}
-	state := refreshFields{idToken: token.IDToken, sub: sub}
+	state := refreshFields{idToken: token.IDToken, sub: sub, clientID: cfg.ClientID}
 	if keepRefreshToken(cfg, token) {
 		state.refresh = token.RefreshToken
 		state.expiresAt = refreshExpiry(cfg, token, time.Now())
@@ -399,7 +400,7 @@ func (p *Provider) CheckAccount(ctx context.Context, req *pluginv1.CheckAccountR
 	}
 	// The host protects refresh_state at rest. Read the previously verified
 	// ID token only to identify the grant, never to refresh profile data.
-	idClaims, _ := oidc.UnverifiedClaims(stored.idToken)
+	idClaims := stored.grantClaims()
 	sub, _ := idClaims["sub"].(string)
 	if stored.sub == "" {
 		stored.sub = sub
@@ -429,8 +430,8 @@ func (p *Provider) CheckAccount(ctx context.Context, req *pluginv1.CheckAccountR
 	// A different issuer or client cannot redeem this grant. Decide before
 	// discovery so an outage at the new provider cannot keep old sessions
 	// sliding. A nil state keeps a rotating provider's outcome unknown.
-	if sub == "" || !cfg.ownsGrant(idClaims) {
-		p.logger.Warn("account check skipped: " + cfg.grantMismatch(idClaims))
+	if sub == "" || !cfg.ownsGrant(idClaims, stored.clientID) {
+		p.logger.Warn("account check skipped: " + cfg.grantMismatch(idClaims, stored.clientID))
 		if cfg.issuedByGoogle(idClaims) {
 			return p.checkWithState(pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNSUPPORTED, nil, stored)
 		}
@@ -714,11 +715,13 @@ func (p *Provider) EndSessionUrl(ctx context.Context, req *pluginv1.AuthEndSessi
 	}
 	query := endpoint.Query()
 	query.Set("client_id", cfg.ClientID)
-	if idToken := req.GetRefreshState().GetFields()[refreshIDToken].GetStringValue(); idToken != "" {
+	stored := parseRefreshFields(req.GetRefreshState())
+	if stored.idToken != "" {
 		// An installation can be repointed while an old identity is still
 		// linked. Do not pass its ID token to the replacement provider.
-		if claims, err := oidc.UnverifiedClaims(idToken); err == nil && cfg.ownsGrant(claims) {
-			query.Set("id_token_hint", idToken)
+		claims := stored.grantClaims()
+		if cfg.ownsGrant(claims, stored.clientID) {
+			query.Set("id_token_hint", stored.idToken)
 		}
 	}
 	if redirect := req.GetPostLogoutRedirectUri(); redirect != "" {
@@ -804,7 +807,7 @@ func keepRefreshToken(cfg Config, token *oidc.TokenResponse) bool {
 // (when there is one), when it was issued, when the sign-in first granted a
 // refresh token, any recorded Google absolute cap, whether an earlier refresh
 // ended with an unknown outcome, the ID token for the end-session hint, and
-// sub for checking refreshed tokens. A state without refresh_token replaces an
+// the original client ID and subject. A state without refresh_token replaces an
 // older one, so CheckAccount then answers UNSUPPORTED instead of presenting a
 // stale token; a refused or expired token is cleared that way. An ordinary
 // Google sign-in without a new refresh token sends no state, keeping the
@@ -817,8 +820,19 @@ type refreshFields struct {
 	capAt     time.Time
 	uncertain bool
 	idToken   string
+	clientID  string
 	sub       string
 	nonce     string
+}
+
+// grantClaims reads the previously verified ID token from host-protected
+// state. Recover a legacy grant's client before a refresh changes its aud.
+func (f *refreshFields) grantClaims() map[string]any {
+	claims, _ := oidc.UnverifiedClaims(f.idToken)
+	if f.clientID == "" {
+		f.clientID = oidc.LegacyClientID(claims)
+	}
+	return claims
 }
 
 // refreshExpectations keeps the sign-in nonce, which a refreshed ID token can
@@ -844,9 +858,9 @@ func (f *refreshFields) rememberGoogleCap(cfg Config) {
 }
 
 // withoutRefresh drops the refresh token and what describes it, keeping the
-// ID token for the end-session hint and sub.
+// ID token and its client binding for the end-session hint, and sub.
 func (f refreshFields) withoutRefresh() refreshFields {
-	return refreshFields{idToken: f.idToken, sub: f.sub}
+	return refreshFields{idToken: f.idToken, clientID: f.clientID, sub: f.sub}
 }
 
 func parseRefreshFields(state *structpb.Struct) refreshFields {
@@ -859,6 +873,7 @@ func parseRefreshFields(state *structpb.Struct) refreshFields {
 		capAt:     unixField(fields[refreshCapAt]),
 		uncertain: fields[refreshUncertain].GetBoolValue(),
 		idToken:   fields[refreshIDToken].GetStringValue(),
+		clientID:  fields[refreshClientID].GetStringValue(),
 		sub:       fields[refreshSubject].GetStringValue(),
 		nonce:     fields[refreshNonce].GetStringValue(),
 	}
@@ -891,6 +906,9 @@ func (f refreshFields) toStruct() (*structpb.Struct, error) {
 	}
 	if f.idToken != "" {
 		fields[refreshIDToken] = f.idToken
+	}
+	if f.clientID != "" {
+		fields[refreshClientID] = f.clientID
 	}
 	if f.sub != "" {
 		fields[refreshSubject] = f.sub

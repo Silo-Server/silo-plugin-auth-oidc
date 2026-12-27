@@ -115,9 +115,14 @@ role, and manages sessions. The plugin holds no Silo account logic.
   or `accounts.google.com`"), and keys the account by
   `https://accounts.google.com` either way. Every other issuer must match
   exactly.
-- Checks the stored ID token's issuer, audience, and authorized party before
-  redeeming a refresh token or sending `id_token_hint` on sign-out, for every
-  provider. After the issuer URL or client ID changes, the stored token is
+- Records the original client ID with the grant and checks it alongside the
+  stored ID token's issuer, audience and authorized party before redeeming
+  a refresh token or sending `id_token_hint` on sign-out. For older grants,
+  the plugin can recover the client ID from `azp` or a single distinct
+  audience. If several audiences are listed without `azp`, it withholds both
+  tokens and Silo applies its session age limit until a new sign-in grants a
+  refresh token. With Google, this may require asking for consent again.
+  After the issuer URL or client ID changes, the stored token is
   left unused and the plugin answers, without contacting the provider, that
   it cannot check the account. That also happens when the value is mistyped
   or the issuer is written in another form, and Silo keeps the answer for its

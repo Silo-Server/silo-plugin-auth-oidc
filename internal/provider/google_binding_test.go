@@ -82,7 +82,9 @@ func TestGoogleCheckRequiresOriginalClient(t *testing.T) {
 	tokens := tokenCount(google)
 	cfg := baseSettings(google)
 	cfg.connection["client_id"] = other
-	resp := checkAccount(t, newGoogleProvider(t, google, cfg), account)
+	cfg.connection["provider_logout"] = true
+	second := newGoogleProvider(t, google, cfg)
+	resp := checkAccount(t, second, account)
 	if tokenCount(google) != tokens {
 		t.Error("a second audience redeemed a token issued to the original authorized party")
 	}
@@ -90,6 +92,7 @@ func TestGoogleCheckRequiresOriginalClient(t *testing.T) {
 	if !proto.Equal(resp.GetAccount().GetRefreshState(), account.GetRefreshState()) {
 		t.Error("the original client's refresh state was not preserved")
 	}
+	requireLogoutHint(t, second, account, false)
 }
 
 func TestGoogleCheckRequiresReadableStoredIDToken(t *testing.T) {
@@ -143,24 +146,7 @@ func TestGoogleLogoutHintRequiresMatchingIssuerAndClient(t *testing.T) {
 			cfg.connection["provider_logout"] = true
 			cfg.connection["client_id"] = tc.client
 			p := newGoogleProvider(t, google, cfg)
-			resp, err := p.EndSessionUrl(t.Context(), &pluginv1.AuthEndSessionUrlRequest{
-				ExternalSubject: tc.account.GetExternalSubject(),
-				RefreshState:    tc.account.GetRefreshState(),
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if resp.GetUrl() == "" {
-				t.Fatal("no logout URL, so the row cannot show whether the hint is withheld")
-			}
-			query := mustQuery(t, resp.GetUrl())
-			if tc.wantHint {
-				if got := query.Get("id_token_hint"); got == "" || got != tc.account.GetRefreshState().GetFields()[refreshIDToken].GetStringValue() {
-					t.Error("the matching client's logout hint was not preserved")
-				}
-			} else if query.Has("id_token_hint") {
-				t.Error("the logout URL included an ID token without a matching issuer and client")
-			}
+			requireLogoutHint(t, p, tc.account, tc.wantHint)
 		})
 	}
 }
@@ -196,18 +182,7 @@ func TestClientChangeAtAnotherIssuerStopsUsingTheOldGrant(t *testing.T) {
 	if log := logs.String(); !strings.Contains(log, "Client ID") || strings.Contains(log, storedRefreshToken(account)) {
 		t.Errorf("the log should name the Client ID setting and hold no token: %q", log)
 	}
-	logout, err := p.EndSessionUrl(t.Context(), &pluginv1.AuthEndSessionUrlRequest{
-		ExternalSubject: account.GetExternalSubject(), RefreshState: account.GetRefreshState(),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if logout.GetUrl() == "" {
-		t.Fatal("no logout URL")
-	}
-	if mustQuery(t, logout.GetUrl()).Has("id_token_hint") {
-		t.Error("the logout URL carries the old client's ID token")
-	}
+	requireLogoutHint(t, p, account, false)
 
 	// Nothing was dropped, so putting the client ID back resumes the checks.
 	idp.Set(func(idp *oidctest.IdP) { idp.ClientID = oldID })
@@ -273,6 +248,9 @@ func TestGrantMismatchNamesTheSettingAndTheRemedy(t *testing.T) {
 		// of another provider does not have.
 		{"moved from another provider to Entra", Config{Issuer: v2, ClientID: "silo", RequestOfflineAccess: true, SubjectMode: SubjectAuto}, stored,
 			[]string{"gets another account key"}, "signs in again"},
+		{"ambiguous legacy grant", Config{Issuer: "https://idp.example", ClientID: "silo", RequestOfflineAccess: true},
+			map[string]any{"iss": "https://idp.example", "aud": []any{"silo", "second"}, "sub": "alice-sub"},
+			[]string{"unique Client ID", "signs in again"}, "setting is restored"},
 		{"client changed", Config{Issuer: "https://idp.example", ClientID: "silo-new", RequestOfflineAccess: true}, stored,
 			[]string{"Client ID", "the setting is restored or the person signs in again"}, "consent"},
 		// With offline access off, a sign-in stores no refresh token.
@@ -298,7 +276,7 @@ func TestGrantMismatchNamesTheSettingAndTheRemedy(t *testing.T) {
 			[]string{"Request offline access is turned on and the person signs in again with consent"}, "Issuer URL"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			got := tt.cfg.grantMismatch(tt.claims)
+			got := tt.cfg.grantMismatch(tt.claims, oidc.LegacyClientID(tt.claims))
 			for _, want := range tt.want {
 				if !strings.Contains(got, want) {
 					t.Errorf("message lacks %q: %q", want, got)
@@ -336,10 +314,39 @@ func TestGrantMismatchWarningHoldsNoTokenValue(t *testing.T) {
 	}
 }
 
-// A stored ID token that lists the configured client among its audiences but
-// names another client as its authorized party belongs to that other client.
-// Its refresh token is not redeemed and it is not sent as a logout hint, at
-// Google's issuer or any other.
+func requireLogoutHint(t *testing.T, p *Provider, account *pluginv1.AuthenticateResponse, want bool) {
+	t.Helper()
+	logout, err := p.EndSessionUrl(t.Context(), &pluginv1.AuthEndSessionUrlRequest{
+		ExternalSubject: account.GetExternalSubject(), RefreshState: account.GetRefreshState(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if logout.GetUrl() == "" {
+		t.Fatal("no logout URL, so the test cannot show whether the hint is withheld")
+	}
+	query := mustQuery(t, logout.GetUrl())
+	if want {
+		if got := query.Get("id_token_hint"); got == "" || got != account.GetRefreshState().GetFields()[refreshIDToken].GetStringValue() {
+			t.Error("the matching client's logout hint was not preserved")
+		}
+	} else if query.Has("id_token_hint") {
+		t.Error("the logout URL included an ID token without a matching issuer and client")
+	}
+}
+
+func requireGrantWithheld(t *testing.T, p *Provider, idp *oidctest.IdP, account *pluginv1.AuthenticateResponse) {
+	t.Helper()
+	tokens, discovery := tokenCount(idp), discoveryCount(idp)
+	requireStatus(t, checkAccount(t, p, account), statusUnsupported)
+	if tokenCount(idp) != tokens || discoveryCount(idp) != discovery {
+		t.Error("the check contacted the provider without establishing the grant's client")
+	}
+	requireLogoutHint(t, p, account, false)
+}
+
+// Even without azp, listing another audience must not let that client use
+// the refresh token or logout hint. The original client can use both.
 func TestSecondAudienceUsesNeitherTheGrantNorTheLogoutHint(t *testing.T) {
 	const other = "second-audience"
 	for _, tt := range []struct {
@@ -354,36 +361,102 @@ func TestSecondAudienceUsesNeitherTheGrantNorTheLogoutHint(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			idp := tt.idp(t)
 			idp.Set(func(idp *oidctest.IdP) {
+				idp.RotateRefreshTokens = !idp.Google
 				idp.MutateIDToken = func(claims map[string]any) {
-					claims["aud"] = []string{idp.ClientID, other}
-					claims["azp"] = idp.ClientID
+					claims["aud"] = []string{other, idp.ClientID}
 				}
 			})
-			account := signIn(t, tt.provider(t, idp, baseSettings(idp)), idp, "alice").account
+			cfg := baseSettings(idp)
+			cfg.connection["provider_logout"] = true
+			original := tt.provider(t, idp, cfg)
+			cfg.connection["client_id"] = other
+			second := tt.provider(t, idp, cfg)
+			account := signIn(t, original, idp, "alice").account
 			requireAccount(t, account)
 			if storedRefreshToken(account) == "" {
 				t.Fatal("the sign-in kept no refresh token")
 			}
-			cfg := baseSettings(idp)
-			cfg.connection["client_id"] = other
-			cfg.connection["provider_logout"] = true
-			p := tt.provider(t, idp, cfg)
-			tokens := tokenCount(idp)
-			requireStatus(t, checkAccount(t, p, account), pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNSUPPORTED)
-			if tokenCount(idp) != tokens {
-				t.Error("a second audience redeemed a token issued to the original authorized party")
+			requireGrantWithheld(t, second, idp, account)
+
+			// A legacy state without azp or a stored client ID is ambiguous
+			// even under the original client, regardless of audience order.
+			legacy := withStateFields(t, account, func(fields map[string]any) { delete(fields, refreshClientID) })
+			requireGrantWithheld(t, original, idp, legacy)
+			requireGrantWithheld(t, second, idp, legacy)
+
+			checked := checkAccount(t, original, account)
+			requireStatus(t, checked, statusActive)
+			if !idp.Google {
+				requireRotated(t, account, checked)
 			}
-			logout, err := p.EndSessionUrl(t.Context(), &pluginv1.AuthEndSessionUrlRequest{
-				ExternalSubject: account.GetExternalSubject(), RefreshState: account.GetRefreshState(),
+			requireGrantWithheld(t, second, idp, checked.GetAccount())
+
+			// The ID token can outlive the refresh token, or be stored on
+			// its own from the start when offline access is off.
+			idp.Revoke()
+			cleared := checkAccount(t, original, checked.GetAccount())
+			requireStatus(t, cleared, statusUnsupported)
+			cfg.connection["client_id"], cfg.connection["request_offline_access"] = idp.ClientID, false
+			online := signIn(t, tt.provider(t, idp, cfg), idp, "bob").account
+			requireAccount(t, online)
+			for _, hint := range []*pluginv1.AuthenticateResponse{cleared.GetAccount(), online} {
+				if storedRefreshToken(hint) != "" {
+					t.Fatal("expected only the ID token to remain")
+				}
+				requireLogoutHint(t, second, hint, false)
+			}
+			for _, state := range []*pluginv1.AuthenticateResponse{account, checked.GetAccount(), cleared.GetAccount(), online} {
+				if state.GetRefreshState().GetFields()[refreshClientID].GetStringValue() != idp.ClientID {
+					t.Error("the stored client ID does not identify the original client")
+				}
+				requireLogoutHint(t, original, state, true)
+			}
+		})
+	}
+}
+
+// Older states can be upgraded when their ID token identifies one client.
+// The saved client ID must never override the ID token's audience or azp.
+func TestLegacyGrantClient(t *testing.T) {
+	idp := newIdP(t)
+	const other = "second-audience"
+	cfg := baseSettings(idp)
+	cfg.connection["provider_logout"] = true
+	original := newProvider(t, cfg)
+	cfg.connection["client_id"] = other
+	second := newProvider(t, cfg)
+	for _, tt := range []struct {
+		name string
+		aud  any
+		azp  bool
+	}{
+		{"single audience", idp.ClientID, false},
+		{"duplicate audience", []string{idp.ClientID, idp.ClientID}, false},
+		{"authorized party", []string{other, idp.ClientID}, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			idp.Set(func(idp *oidctest.IdP) {
+				idp.RotateRefreshTokens = true
+				idp.MutateIDToken = func(claims map[string]any) {
+					claims["aud"] = tt.aud
+					if tt.azp {
+						claims["azp"] = idp.ClientID
+					}
+				}
 			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if logout.GetUrl() == "" {
-				t.Fatal("no logout URL, so the test cannot show whether the hint is withheld")
-			}
-			if mustQuery(t, logout.GetUrl()).Has("id_token_hint") {
-				t.Error("the logout URL carries an ID token issued to another authorized party")
+			account := signIn(t, original, idp, "alice").account
+			requireAccount(t, account)
+			requireGrantWithheld(t, second, idp, account)
+			mixed := withStateFields(t, account, func(fields map[string]any) { fields[refreshClientID] = other })
+			requireGrantWithheld(t, second, idp, mixed)
+			legacy := withStateFields(t, account, func(fields map[string]any) { delete(fields, refreshClientID) })
+			requireGrantWithheld(t, second, idp, legacy)
+			requireLogoutHint(t, original, legacy, true)
+			checked := checkAccount(t, original, legacy)
+			requireStatus(t, checked, statusActive)
+			requireRotated(t, legacy, checked)
+			if checked.GetAccount().GetRefreshState().GetFields()[refreshClientID].GetStringValue() != idp.ClientID {
+				t.Error("the successful check did not record the client ID")
 			}
 		})
 	}

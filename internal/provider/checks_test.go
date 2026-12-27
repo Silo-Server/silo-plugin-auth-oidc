@@ -255,7 +255,7 @@ func TestCheckAccountNeedsOfflineAccess(t *testing.T) {
 		p := newProvider(t, cfg)
 		account := signIn(t, p, idp, "alice").account
 		requireAccount(t, account)
-		requireStateKeys(t, account.GetRefreshState(), refreshIDToken, refreshSubject)
+		requireStateKeys(t, account.GetRefreshState(), refreshIDToken, refreshSubject, refreshClientID)
 		requireStatus(t, checkAccount(t, p, account), pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNSUPPORTED)
 		if grant := idp.LastToken().Form.Get("grant_type"); grant != "authorization_code" {
 			t.Errorf("CheckAccount sent a %s grant; it must not redeem anything", grant)
@@ -267,7 +267,7 @@ func TestCheckAccountNeedsOfflineAccess(t *testing.T) {
 		p := newProvider(t, groupsSettings(idp))
 		account := signIn(t, p, idp, "alice").account
 		requireAccount(t, account)
-		requireStateKeys(t, account.GetRefreshState(), refreshIDToken, refreshSubject)
+		requireStateKeys(t, account.GetRefreshState(), refreshIDToken, refreshSubject, refreshClientID)
 		requireStatus(t, checkAccount(t, p, account), pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNSUPPORTED)
 	})
 	t.Run("granted without a scope field", func(t *testing.T) {
@@ -277,7 +277,7 @@ func TestCheckAccountNeedsOfflineAccess(t *testing.T) {
 		p := newProvider(t, groupsSettings(idp))
 		account := signIn(t, p, idp, "alice").account
 		requireAccount(t, account)
-		requireStateKeys(t, account.GetRefreshState(), refreshToken, refreshIssuedAt, refreshGrantedAt, refreshIDToken, refreshSubject)
+		requireStateKeys(t, account.GetRefreshState(), refreshToken, refreshIssuedAt, refreshGrantedAt, refreshIDToken, refreshSubject, refreshClientID)
 		requireStatus(t, checkAccount(t, p, account), pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_ACTIVE)
 	})
 }
@@ -288,7 +288,7 @@ func TestCheckAccountRefreshExpiry(t *testing.T) {
 	p := newProvider(t, groupsSettings(idp))
 	account := signIn(t, p, idp, "alice").account
 	requireAccount(t, account)
-	requireStateKeys(t, account.GetRefreshState(), refreshToken, refreshExpiresAt, refreshIssuedAt, refreshGrantedAt, refreshIDToken, refreshSubject)
+	requireStateKeys(t, account.GetRefreshState(), refreshToken, refreshExpiresAt, refreshIssuedAt, refreshGrantedAt, refreshIDToken, refreshSubject, refreshClientID)
 	expiresAt := account.GetRefreshState().GetFields()[refreshExpiresAt].GetNumberValue()
 	if want := float64(time.Now().Add(time.Hour).Unix()); expiresAt < want-60 || expiresAt > want+60 {
 		t.Fatalf("refresh_expires_at = %v, want about %v", expiresAt, want)
@@ -311,13 +311,14 @@ func TestCheckAccountRefreshExpiry(t *testing.T) {
 		refreshExpiresAt: float64(time.Now().Add(-time.Minute).Unix()),
 		refreshIDToken:   resp.GetAccount().GetRefreshState().GetFields()[refreshIDToken].GetStringValue(),
 		refreshSubject:   "alice-sub",
+		refreshClientID:  idp.ClientID,
 	})}
 	check := checkAccount(t, p, expired)
 	requireStatus(t, check, pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNSUPPORTED)
 	if tokenCount(idp) != tokens {
 		t.Error("an expired refresh token was presented to the provider")
 	}
-	requireStateKeys(t, check.GetAccount().GetRefreshState(), refreshIDToken, refreshSubject)
+	requireStateKeys(t, check.GetAccount().GetRefreshState(), refreshIDToken, refreshSubject, refreshClientID)
 }
 
 func checkAccountRequiringGroups(t *testing.T, p *Provider, account *pluginv1.AuthenticateResponse) *pluginv1.CheckAccountResponse {
@@ -519,7 +520,7 @@ func TestCheckAccountNeverLeaksSecretsInState(t *testing.T) {
 	p := newProvider(t, groupsSettings(idp))
 	account := signIn(t, p, idp, "alice").account
 	resp := checkAccount(t, p, account)
-	requireStateKeys(t, resp.GetAccount().GetRefreshState(), refreshToken, refreshIssuedAt, refreshGrantedAt, refreshIDToken, refreshSubject, refreshNonce)
+	requireStateKeys(t, resp.GetAccount().GetRefreshState(), refreshToken, refreshIssuedAt, refreshGrantedAt, refreshIDToken, refreshSubject, refreshClientID, refreshNonce)
 	if strings.Contains(resp.GetAccount().GetRefreshState().String(), idp.ClientSecret) {
 		t.Error("refresh_state contains the client secret")
 	}

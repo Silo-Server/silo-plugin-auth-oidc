@@ -284,6 +284,26 @@ func IssuedTo(claims map[string]any, clientID string) bool {
 	return checkClient(claims, clientID) == nil
 }
 
+// LegacyClientID identifies the client of a grant saved before the plugin
+// recorded it. An audience list alone cannot distinguish multiple clients.
+// The caller must still validate the token for that client with IssuedTo.
+func LegacyClientID(claims map[string]any) string {
+	if azp, present := claims["azp"]; present {
+		id, _ := azp.(string)
+		return id
+	}
+	aud := audiences(claims["aud"])
+	if len(aud) == 0 {
+		return ""
+	}
+	for _, id := range aud[1:] {
+		if id != aud[0] {
+			return ""
+		}
+	}
+	return aud[0]
+}
+
 // checkClient requires aud to include the client ID, and azp, when the
 // provider sends one, to be the client ID. Other audiences are accepted:
 // Zitadel lists the project and its other clients, Oracle its issuer, and a

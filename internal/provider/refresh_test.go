@@ -74,7 +74,7 @@ func TestCheckAccountRefusedRefreshToken(t *testing.T) {
 		blank := newProvider(t, groupsSettings(idp))
 		account := signIn(t, blank, idp, "alice").account
 		requireAccount(t, account)
-		requireStateKeys(t, account.GetRefreshState(), refreshToken, refreshIssuedAt, refreshGrantedAt, refreshIDToken, refreshSubject)
+		requireStateKeys(t, account.GetRefreshState(), refreshToken, refreshIssuedAt, refreshGrantedAt, refreshIDToken, refreshSubject, refreshClientID)
 		set := newProvider(t, withLifetime(groupsSettings(idp), "30d"))
 		idp.Revoke()
 		requireStatus(t, checkAccount(t, blank, account), pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNSUPPORTED)
@@ -151,7 +151,7 @@ func TestCheckAccountRefusedTokenIsCleared(t *testing.T) {
 	idp.Revoke()
 	resp := checkAccount(t, p, account)
 	requireStatus(t, resp, pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNSUPPORTED)
-	requireStateKeys(t, resp.GetAccount().GetRefreshState(), refreshIDToken, refreshSubject)
+	requireStateKeys(t, resp.GetAccount().GetRefreshState(), refreshIDToken, refreshSubject, refreshClientID)
 	if resp.GetAccount().GetRefreshState().GetFields()[refreshIDToken].GetStringValue() !=
 		account.GetRefreshState().GetFields()[refreshIDToken].GetStringValue() {
 		t.Error("the ID token for the end-session hint was not kept")
@@ -175,7 +175,7 @@ func TestCheckAccountRefusedTokenIsCleared(t *testing.T) {
 		idp.Revoke()
 		resp := checkAccount(t, p, account)
 		requireStatus(t, resp, pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_NOT_PERMITTED)
-		requireStateKeys(t, resp.GetAccount().GetRefreshState(), refreshIDToken, refreshSubject)
+		requireStateKeys(t, resp.GetAccount().GetRefreshState(), refreshIDToken, refreshSubject, refreshClientID)
 	})
 }
 
@@ -254,7 +254,7 @@ func TestCheckAccountLostRefreshResponse(t *testing.T) {
 			account.RefreshState = resp.GetAccount().GetRefreshState()
 			resp = checkAccount(t, p, account)
 			requireStatus(t, resp, pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNSUPPORTED)
-			requireStateKeys(t, resp.GetAccount().GetRefreshState(), refreshIDToken, refreshSubject)
+			requireStateKeys(t, resp.GetAccount().GetRefreshState(), refreshIDToken, refreshSubject, refreshClientID)
 		})
 	}
 	t.Run("the next successful refresh clears the mark", func(t *testing.T) {

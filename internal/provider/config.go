@@ -308,14 +308,14 @@ func (c Config) isGoogle() bool {
 
 // ownsGrant checks the issuer and client of a stored, previously verified
 // ID token before sending a refresh token or a logout hint.
-func (c Config) ownsGrant(claims map[string]any) bool {
+func (c Config) ownsGrant(claims map[string]any, storedClientID string) bool {
 	iss, _ := claims["iss"].(string)
-	return oidc.MatchIssuer(c.Issuer, iss, c.isGoogle()) && oidc.IssuedTo(claims, c.ClientID)
+	return storedClientID == c.ClientID && oidc.MatchIssuer(c.Issuer, iss, c.isGoogle()) && oidc.IssuedTo(claims, c.ClientID)
 }
 
 // grantMismatch says, for the log, why a stored grant is not used and what
 // brings the re-check back. It names settings, never a value from the token.
-func (c Config) grantMismatch(claims map[string]any) string {
+func (c Config) grantMismatch(claims map[string]any, storedClientID string) string {
 	iss, _ := claims["iss"].(string)
 	sub, _ := claims["sub"].(string)
 	again := "the person signs in again"
@@ -339,6 +339,8 @@ func (c Config) grantMismatch(claims map[string]any) string {
 			return message + " or " + again
 		}
 		return message + "; a sign-in at the configured issuer gets another account key and leaves this one unchecked"
+	case storedClientID == "":
+		return "the stored grant does not identify a unique Client ID, so the account is checked again after " + again
 	default:
 		return "the stored refresh token was issued to another client than the configured Client ID;" +
 			" the account is checked again after the setting is restored or " + again
