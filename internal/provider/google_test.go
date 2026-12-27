@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -776,42 +774,25 @@ func TestGoogleSchemelessIssuer(t *testing.T) {
 	})
 }
 
-// Only Google's ID token may carry the schemeless iss. Signed userinfo keeps
-// the exact comparison, also with Google's issuer configured.
+// The issuer alias applies only to Google ID tokens. When signed UserInfo
+// includes an issuer, it must still match the configured issuer exactly.
 func TestGoogleSignedUserinfoIssuerStaysExact(t *testing.T) {
-	for _, tt := range []struct {
-		name       string
-		schemeless bool
-	}{
-		{"exact iss is accepted", false},
-		{"schemeless iss is refused", true},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			idp := googleIdP(t)
-			iss := idp.Issuer
-			if tt.schemeless {
-				iss = strings.TrimPrefix(idp.Issuer, "https://")
-			}
-			// The test provider signs userinfo with its exact issuer only, so
-			// a second server answers userinfo with a JWT under the provider's
-			// signing key.
-			userinfo := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("Content-Type", "application/jwt")
-				_, _ = w.Write([]byte(idp.Sign(map[string]any{"iss": iss, "aud": idp.ClientID, "sub": "alice-sub"})))
-			}))
-			t.Cleanup(userinfo.Close)
-			idp.Set(func(idp *oidctest.IdP) {
-				idp.MutateDiscovery = func(doc map[string]any) { doc["userinfo_endpoint"] = userinfo.URL }
-			})
-			p := newGoogleProvider(t, idp, baseSettings(idp))
-			account := signIn(t, p, idp, "alice").account
-			if tt.schemeless {
-				requireDenial(t, account, pluginv1.AuthDenial_AUTH_DENIAL_INVALID_CREDENTIALS, "signed userinfo iss does not match the issuer")
-				return
-			}
-			requireAccount(t, account)
-		})
-	}
+	idp := googleIdP(t)
+	idp.Set(func(i *oidctest.IdP) { i.SignedUserinfo = true })
+	p := newGoogleProvider(t, idp, baseSettings(idp))
+	requireAccount(t, signIn(t, p, idp, "alice").account)
+	idp.Set(func(i *oidctest.IdP) {
+		i.MutateUserinfo = func(c map[string]any) {
+			delete(c, "iss")
+			delete(c, "aud")
+		}
+	})
+	requireAccount(t, signIn(t, p, idp, "alice").account)
+	idp.Set(func(i *oidctest.IdP) {
+		i.MutateUserinfo = func(c map[string]any) { c["iss"] = strings.TrimPrefix(i.Issuer, "https://") }
+	})
+	requireDenial(t, signIn(t, p, idp, "alice").account,
+		pluginv1.AuthDenial_AUTH_DENIAL_INVALID_CREDENTIALS, "signed userinfo iss does not match the issuer")
 }
 
 // admin_policy_enforced, org_internal and access_denied mean a standing

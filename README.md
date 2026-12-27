@@ -63,9 +63,7 @@ role, and manages sessions. The plugin holds no Silo account logic.
   without the endpoint may leave it out.
 - Always calls userinfo when the provider has an endpoint and merges it over
   the ID token claims, because Authelia 4.39 and Zitadel put profile, email,
-  and group claims only there. A signed UserInfo response must name the
-  exact issuer and include the client ID in its audience. Every response
-  must include the ID token's subject. Userinfo never overrides `iss`, `sub`, `tid`,
+  and group claims only there. Userinfo never overrides `iss`, `sub`, `tid`,
   `oid`, or the other token claims.
 - Keys accounts by the exact issuer, `|`, and `sub`. For Microsoft Entra ID it
   uses tenant ID `|` object ID, because Entra's `sub` differs per application.
@@ -96,9 +94,9 @@ role, and manages sessions. The plugin holds no Silo account logic.
   Without one, once a refresh token is past its lifetime, or when the
   refreshed ID token names somebody or something else, it reports that it
   cannot check, and Silo gives the sessions an absolute age limit instead.
-  The same limit applies when a refresh lacks usable credentials, UserInfo
-  lacks a usable subject, or signed UserInfo fails the issuer or audience
-  check. The plugin keeps any rotated refresh token for the next check.
+  The same limit applies when a refresh lacks usable credentials or UserInfo
+  lacks a usable subject. The plugin keeps any rotated refresh token for
+  the next check.
   Network outages and temporary signing key failures still follow Silo's
   outage policy.
 - Uses Google's own method for offline access when the issuer is exactly

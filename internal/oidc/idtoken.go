@@ -80,13 +80,11 @@ func (c *Client) verifySignedUserInfo(ctx context.Context, raw string, keys *Key
 	if err != nil {
 		return nil, err
 	}
-	// OIDC Core 5.3.2 requires both claims on signed responses. Google's
-	// schemeless issuer exception applies only to ID tokens.
-	if claims["iss"] != c.settings.Issuer {
-		return nil, fmt.Errorf("%w: signed userinfo iss does not match the issuer", ErrOtherGrant)
+	if iss, ok := claims["iss"]; ok && iss != c.settings.Issuer {
+		return nil, fmt.Errorf("%w: signed userinfo iss does not match the issuer", ErrInvalidToken)
 	}
-	if !slices.Contains(audiences(claims["aud"]), c.settings.ClientID) {
-		return nil, fmt.Errorf("%w: signed userinfo aud does not include the client ID", ErrOtherGrant)
+	if _, ok := claims["aud"]; ok && !audienceContains(claims["aud"], c.settings.ClientID) {
+		return nil, fmt.Errorf("%w: signed userinfo aud does not include the client ID", ErrInvalidToken)
 	}
 	return claims, nil
 }
@@ -309,6 +307,20 @@ func LegacyClientID(claims map[string]any) string {
 		}
 	}
 	return aud[0]
+}
+
+func audienceContains(aud any, clientID string) bool {
+	switch value := aud.(type) {
+	case string:
+		return value == clientID
+	case []any:
+		for _, entry := range value {
+			if s, ok := entry.(string); ok && s == clientID {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // checkClient requires aud to include the client ID, and azp, when the

@@ -72,10 +72,8 @@ var ErrIncompatibleResponse = fmt.Errorf("%w: incompatible response", ErrConfig)
 // validation.
 var ErrInvalidToken = errors.New("invalid token")
 
-// ErrOtherGrant marks a correctly signed ID token or UserInfo response that
-// fails to identify the expected issuer, client, person or sign-in. It wraps
-// ErrInvalidToken. An unknown signing key or an expired token may be gone by
-// the next refresh, but a provider goes on sending a token like this.
+// ErrOtherGrant marks a correctly signed ID token that fails to identify
+// the expected issuer, client, person or sign-in. It wraps ErrInvalidToken.
 var ErrOtherGrant = fmt.Errorf("%w for this sign-in", ErrInvalidToken)
 
 // ErrSubjectMismatch marks a userinfo answer for another subject than the ID

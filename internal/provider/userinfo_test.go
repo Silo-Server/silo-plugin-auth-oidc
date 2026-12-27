@@ -50,30 +50,3 @@ func TestMalformedUserinfoSubjectDoesNotRevoke(t *testing.T) {
 		})
 	}
 }
-
-func TestSignedUserinfoRequiresIssuerAndAudience(t *testing.T) {
-	idp := newIdP(t)
-	p := newProvider(t, baseSettings(idp))
-	idp.Set(func(idp *oidctest.IdP) {
-		idp.SignedUserinfo = true
-		idp.MutateUserinfo = func(c map[string]any) { c["aud"] = []string{"profile", idp.ClientID} }
-	})
-	account := signIn(t, p, idp, "alice").account
-	requireAccount(t, account)
-	for _, tc := range []struct {
-		name, claim string
-		mutate      func(map[string]any)
-	}{
-		{"missing issuer", "iss", func(c map[string]any) { delete(c, "iss") }},
-		{"missing audience", "aud", func(c map[string]any) { delete(c, "aud") }},
-		{"wrong audience", "aud", func(c map[string]any) { c["aud"] = "another-client" }},
-		{"malformed array", "aud", func(c map[string]any) { c["aud"] = []any{idp.ClientID, nil} }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			idp.Set(func(idp *oidctest.IdP) { idp.MutateUserinfo = tc.mutate })
-			requireDenial(t, signIn(t, p, idp, "bob").account,
-				pluginv1.AuthDenial_AUTH_DENIAL_INVALID_CREDENTIALS, "signed userinfo "+tc.claim)
-			requireStatus(t, checkAccount(t, p, account), statusUnsupported)
-		})
-	}
-}

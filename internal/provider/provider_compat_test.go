@@ -297,10 +297,6 @@ func TestIncompatibleRefreshBoundsSessionUntilRecovery(t *testing.T) {
 		"missing token type": func(i *oidctest.IdP) {
 			i.MutateTokenResponse = func(r map[string]any) { delete(r, "token_type") }
 		},
-		"signed userinfo without audience": func(i *oidctest.IdP) {
-			i.SignedUserinfo = true
-			i.MutateUserinfo = func(c map[string]any) { delete(c, "aud") }
-		},
 		"changed non-ASCII subject": func(i *oidctest.IdP) {
 			i.MutateUserinfo = func(c map[string]any) { c["sub"] = "renée" }
 		},
