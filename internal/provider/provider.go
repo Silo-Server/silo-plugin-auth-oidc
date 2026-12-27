@@ -381,9 +381,6 @@ func (p *Provider) withUserInfo(ctx context.Context, client *oidc.Client, access
 	if doc.UserinfoEndpoint == "" {
 		return idClaims, nil
 	}
-	if accessToken == "" {
-		return nil, fmt.Errorf("%w: the token response has no access_token for userinfo", oidc.ErrConfig)
-	}
 	userinfo, err := client.UserInfo(ctx, accessToken, sub)
 	if err != nil {
 		return nil, err
@@ -471,7 +468,7 @@ func (p *Provider) CheckAccount(ctx context.Context, req *pluginv1.CheckAccountR
 	defer cancel()
 	requested := time.Now()
 	token, err := client.Refresh(ctx, stored.refresh)
-	if err != nil {
+	if err != nil && token == nil {
 		var tokenErr *oidc.OAuthError
 		if !errors.As(err, &tokenErr) {
 			// The request may have reached the provider, which may have
@@ -518,7 +515,13 @@ func (p *Provider) CheckAccount(ctx context.Context, req *pluginv1.CheckAccountR
 		state.refresh = token.RefreshToken
 		state.expiresAt = refreshExpiry(cfg, token, time.Now())
 	}
-	if cfg.isGoogle() && token.AccessToken != "" {
+	if err != nil {
+		// A replacement refresh token arrived with an unusable access token.
+		// Save the rotation without confirming the account or changing its hint.
+		p.logger.Warn("account check: unusable refresh response", "error", err)
+		return p.checkWithState(pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNAVAILABLE, nil, state)
+	}
+	if cfg.isGoogle() {
 		// Google may end a refresh token after six months without use and
 		// does not rotate them: its reference says that a refresh token comes
 		// only with the initial code exchange. Counting Refresh token lifetime

@@ -20,6 +20,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -738,7 +739,8 @@ func (c *Client) Exchange(ctx context.Context, code, redirectURI, verifier strin
 	return c.token(ctx, form)
 }
 
-// Refresh redeems a refresh token.
+// Refresh redeems a refresh token. On error the only usable response field
+// is a replacement refresh token, if the provider already rotated it.
 func (c *Client) Refresh(ctx context.Context, refreshToken string) (*TokenResponse, error) {
 	form := url.Values{}
 	form.Set("grant_type", "refresh_token")
@@ -804,6 +806,9 @@ func (c *Client) ProbeClientAuth(ctx context.Context, redirectURI string) (Probe
 	}
 }
 
+// RFC 6750 section 2.1 defines the syntax of a bearer credential.
+var bearerToken = regexp.MustCompile(`^[A-Za-z0-9._~+/-]+=*$`)
+
 func (c *Client) token(ctx context.Context, form url.Values) (*TokenResponse, error) {
 	doc, err := c.Discovery(ctx)
 	if err != nil {
@@ -838,8 +843,24 @@ func (c *Client) token(ctx context.Context, form url.Values) (*TokenResponse, er
 		}
 	}
 	var token TokenResponse
-	if err := json.Unmarshal(body, &token); err != nil {
-		return nil, fmt.Errorf("%w: token response is not JSON: %v", ErrConfig, err)
+	// Validate the grant even if discovery omits UserInfo. Never send an
+	// unknown token type as Bearer (RFC 6749 sections 5.1 and 7.1).
+	switch {
+	case json.Unmarshal(body, &token) != nil:
+		err = fmt.Errorf("%w: invalid token response", ErrConfig)
+	case !strings.EqualFold(token.TokenType, "Bearer"):
+		err = fmt.Errorf("%w: missing or unsupported token_type", ErrConfig)
+	case !bearerToken.MatchString(token.AccessToken):
+		err = fmt.Errorf("%w: missing or invalid bearer access_token", ErrConfig)
+	}
+	if err != nil {
+		if form.Get("grant_type") == "refresh_token" && token.RefreshToken != "" && token.RefreshToken != form.Get("refresh_token") {
+			// The old refresh token may be spent. Preserve the replacement
+			// and its expiry hints without exposing unusable credentials.
+			return &TokenResponse{RefreshToken: token.RefreshToken, RefreshExpiresIn: token.RefreshExpiresIn,
+				RefreshTokenExpiresIn: token.RefreshTokenExpiresIn}, err
+		}
+		return nil, err
 	}
 	return &token, nil
 }

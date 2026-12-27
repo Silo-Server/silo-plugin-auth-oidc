@@ -137,6 +137,8 @@ type IdP struct {
 	// EmptyRefreshAnswer answers a refresh with HTTP 200 and an empty JSON
 	// object: no tokens and no error.
 	EmptyRefreshAnswer bool
+	// MutateTokenResponse edits a successful response after any rotation.
+	MutateTokenResponse func(response map[string]any)
 	// MutateIDToken edits ID token claims just before signing.
 	MutateIDToken func(claims map[string]any)
 	// MutateDiscovery edits the discovery document before it is served.
@@ -797,6 +799,9 @@ func (idp *IdP) issueTokens(w http.ResponseWriter, g *grant, withIDToken, withRe
 			granted = slices.DeleteFunc(granted, func(scope string) bool { return scope == "offline_access" })
 		}
 		response["scope"] = strings.Join(granted, " ")
+	}
+	if idp.MutateTokenResponse != nil {
+		idp.MutateTokenResponse(response)
 	}
 	writeJSON(w, http.StatusOK, response)
 }
