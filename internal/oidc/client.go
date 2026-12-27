@@ -605,15 +605,16 @@ func (c *Client) JWKS(ctx context.Context, force bool) (*KeySet, error) {
 	return &set, nil
 }
 
-// Prepare loads discovery and the signing keys into the cache, so the calls
-// that follow do not wait on them. A caller with a deadline runs it before
-// deciding whether enough time is left for a grant it cannot take back.
-func (c *Client) Prepare(ctx context.Context) error {
+// Prepare loads discovery and the signing keys, so the calls that follow do
+// not wait on them. A caller with a deadline runs it before deciding whether
+// enough time is left for a grant it cannot take back. It passes the returned
+// keys on to those calls: a provider may forbid caching them, as Keycloak and
+// Authelia do, and then the client keeps no copy.
+func (c *Client) Prepare(ctx context.Context) (*KeySet, error) {
 	if _, err := c.Discovery(ctx); err != nil {
-		return err
+		return nil, err
 	}
-	_, err := c.JWKS(ctx, false)
-	return err
+	return c.JWKS(ctx, false)
 }
 
 // GoogleIssuer is Google's issuer, exactly as its discovery document gives
@@ -936,8 +937,9 @@ func (c *Client) postForm(ctx context.Context, endpoint, name string, form url.V
 
 // UserInfo fetches the userinfo claims with an access token. It accepts plain
 // JSON and signed (application/jwt) answers, and requires sub to equal
-// expectedSubject; a different sub is ErrSubjectMismatch.
-func (c *Client) UserInfo(ctx context.Context, accessToken, expectedSubject string) (map[string]any, error) {
+// expectedSubject; a different sub is ErrSubjectMismatch. A signed answer is
+// verified as in VerifyIDToken, with keys as Expectations.Keys.
+func (c *Client) UserInfo(ctx context.Context, accessToken, expectedSubject string, keys *KeySet) (map[string]any, error) {
 	doc, err := c.Discovery(ctx)
 	if err != nil {
 		return nil, err
@@ -966,7 +968,7 @@ func (c *Client) UserInfo(ctx context.Context, accessToken, expectedSubject stri
 	var claims map[string]any
 	mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	if mediaType == "application/jwt" {
-		claims, err = c.verifySignedUserInfo(ctx, strings.TrimSpace(string(body)))
+		claims, err = c.verifySignedUserInfo(ctx, strings.TrimSpace(string(body)), keys)
 		if err != nil {
 			return nil, err
 		}

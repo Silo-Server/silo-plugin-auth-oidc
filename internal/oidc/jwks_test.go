@@ -114,11 +114,12 @@ func TestRefetchAfterPreparePicksUpANewKey(t *testing.T) {
 		// rotates before the refreshed token arrives. The forced refetch
 		// for its new kid must still run.
 		time.Sleep(discoveryTTL)
-		if err := client.Prepare(ctx); err != nil {
+		keys, err := client.Prepare(ctx)
+		if err != nil {
 			t.Fatal(err)
 		}
 		idp.RotateKey(jose.RS256)
-		if _, err := client.VerifyIDToken(ctx, testIDToken(idp, 5*time.Minute), Expectations{}); err != nil {
+		if _, err := client.VerifyIDToken(ctx, testIDToken(idp, 5*time.Minute), Expectations{Keys: keys}); err != nil {
 			t.Fatalf("token under a key published after Prepare rejected: %v", err)
 		}
 	})

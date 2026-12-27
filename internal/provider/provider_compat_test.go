@@ -1,6 +1,8 @@
 package provider
 
 import (
+	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -249,5 +251,40 @@ func TestNoAccessTokenWithoutUserinfoEndpoint(t *testing.T) {
 			leaveGroups(idp, "alice")
 			recheck(t, p, account, statusNotPermitted)
 		})
+	}
+}
+
+// Keycloak sends "no-cache" with its signing keys and Authelia "no-store". A
+// check still loads them only once, before it spends the refresh token. A
+// second fetch would cost time the check may not have, and if it failed, the
+// check would pass for an outage and hide a lost access.
+func TestUncacheableKeysLoadOncePerCheck(t *testing.T) {
+	for _, directive := range []string{"no-cache", "no-store"} {
+		for _, signed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, signed userinfo %t", directive, signed), func(t *testing.T) {
+				idp := newIdP(t)
+				idp.Set(func(idp *oidctest.IdP) {
+					idp.RotateRefreshTokens, idp.SignedUserinfo = true, signed
+					idp.JWKSHeaders = http.Header{"Cache-Control": {directive}}
+				})
+				p := newProvider(t, groupsSettings(idp))
+				account := signIn(t, p, idp, "alice").account
+				requireAccount(t, account)
+				for range 2 {
+					before, _ := idp.Counts()
+					recheck(t, p, account, statusActive)
+					if after, _ := idp.Counts(); after-before != 1 {
+						t.Errorf("a check fetched the signing keys %d times, want 1", after-before)
+					}
+				}
+
+				leaveGroups(idp, "alice")
+				idp.Set(func(idp *oidctest.IdP) {
+					// The keys fail once the refresh token is spent.
+					idp.MutateTokenResponse = func(map[string]any) { idp.JWKSStatus = http.StatusServiceUnavailable }
+				})
+				recheck(t, p, account, statusNotPermitted)
+			})
+		}
 	}
 }

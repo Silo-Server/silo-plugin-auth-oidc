@@ -106,3 +106,40 @@ func TestJWKSNoReuseAfterForcedRefetch(t *testing.T) {
 		})
 	}
 }
+
+// Prepared keys serve the check they were loaded for, whatever the provider
+// says about caching. Only a key published after that needs another fetch.
+func TestPreparedKeysServeTheirCheck(t *testing.T) {
+	for _, directive := range []string{"no-store", "no-cache", "max-age=1"} {
+		t.Run(directive, func(t *testing.T) {
+			idp := oidctest.New(t)
+			idp.Set(func(idp *oidctest.IdP) {
+				idp.JWKSHeaders = http.Header{"Cache-Control": {directive}}
+			})
+			inFakeTime(t, idp, func(t *testing.T, client *Client) {
+				ctx := context.Background()
+				keys, err := client.Prepare(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(2 * time.Second)
+				idp.Set(func(idp *oidctest.IdP) { idp.JWKSStatus = http.StatusServiceUnavailable })
+				if _, err := client.VerifyIDToken(ctx, testIDToken(idp, time.Hour), Expectations{Keys: keys}); err != nil {
+					t.Fatalf("token under a prepared key: %v", err)
+				}
+				if n, _ := idp.Counts(); n != 1 {
+					t.Fatalf("JWKS fetched %d times, want 1", n)
+				}
+
+				idp.Set(func(idp *oidctest.IdP) { idp.JWKSStatus = 0 })
+				idp.RotateKey(jose.RS256)
+				if _, err := client.VerifyIDToken(ctx, testIDToken(idp, time.Hour), Expectations{Keys: keys}); err != nil {
+					t.Fatalf("token under a key published after Prepare: %v", err)
+				}
+				if n, _ := idp.Counts(); n != 2 {
+					t.Fatalf("JWKS fetched %d times, want 2", n)
+				}
+			})
+		})
+	}
+}

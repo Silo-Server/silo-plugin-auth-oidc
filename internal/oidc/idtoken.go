@@ -28,6 +28,9 @@ type Expectations struct {
 	// auth_time when the person logs in again for any other application, and
 	// builds aud from its current mappers.
 	Subject string
+	// Keys, when set, are the signing keys Prepare returned for this check.
+	// The client loads others only when none of them fits the token.
+	Keys *KeySet
 }
 
 // VerifyIDToken checks the signature, iss, aud/azp, exp, iat, nbf, sub and,
@@ -36,7 +39,7 @@ func (c *Client) VerifyIDToken(ctx context.Context, raw string, expect Expectati
 	if raw == "" {
 		return nil, fmt.Errorf("%w: the token response has no id_token", ErrInvalidToken)
 	}
-	payload, err := c.verifySignature(ctx, raw)
+	payload, err := c.verifySignature(ctx, raw, expect.Keys)
 	if err != nil {
 		return nil, err
 	}
@@ -60,8 +63,8 @@ func UnverifiedClaims(raw string) (map[string]any, error) {
 	return decodeClaims(jws.UnsafePayloadWithoutVerification())
 }
 
-func (c *Client) verifySignedUserInfo(ctx context.Context, raw string) (map[string]any, error) {
-	payload, err := c.verifySignature(ctx, raw)
+func (c *Client) verifySignedUserInfo(ctx context.Context, raw string, keys *KeySet) (map[string]any, error) {
+	payload, err := c.verifySignature(ctx, raw, keys)
 	if err != nil {
 		return nil, err
 	}
@@ -80,7 +83,9 @@ func (c *Client) verifySignedUserInfo(ctx context.Context, raw string) (map[stri
 	return claims, nil
 }
 
-func (c *Client) verifySignature(ctx context.Context, raw string) ([]byte, error) {
+// verifySignature returns the payload of a signed token. It tries keys, when
+// the caller has loaded some, before the client's own.
+func (c *Client) verifySignature(ctx context.Context, raw string, keys *KeySet) ([]byte, error) {
 	if strings.Count(raw, ".") == 4 {
 		return nil, fmt.Errorf("%w: the token is encrypted (JWE), which the plugin does not support; turn off ID token and userinfo encryption at the provider", ErrInvalidToken)
 	}
@@ -112,23 +117,27 @@ func (c *Client) verifySignature(ctx context.Context, raw string) ([]byte, error
 		return payload, nil
 	}
 
-	set, candidates, err := c.verificationKeys(ctx, header.KeyID, string(algorithm.name), false)
-	if err != nil {
-		return nil, err
+	alg := string(algorithm.name)
+	set, candidates := keys, keys.candidates(header.KeyID, alg)
+	if len(candidates) == 0 {
+		if set, err = c.JWKS(ctx, false); err != nil {
+			return nil, err
+		}
+		candidates = set.candidates(header.KeyID, alg)
 	}
 	if len(candidates) == 0 && !set.noReuse {
 		// Unknown kid, or no key for the algorithm: the provider may have
 		// rotated its keys. Refetch once (rate limited) and retry.
-		set, candidates, err = c.verificationKeys(ctx, header.KeyID, string(algorithm.name), true)
-		if err != nil {
+		if set, err = c.JWKS(ctx, true); err != nil {
 			return nil, err
 		}
+		candidates = set.candidates(header.KeyID, alg)
 	}
 	if len(candidates) == 0 {
 		// A key of a type the plugin cannot verify is the provider's setup,
 		// not a bad token, so it is reported like an unusable JWKS: the key
 		// the token names, or for a token without a kid, any such key.
-		if skipped, ok := set.skipped(header.KeyID, string(algorithm.name)); ok {
+		if skipped, ok := set.skipped(header.KeyID, alg); ok {
 			return nil, fmt.Errorf("%w: the provider signed with %s, a key the plugin cannot use", ErrConfig, skipped)
 		}
 		if header.KeyID == "" && len(set.Skipped) > 0 {
@@ -147,19 +156,20 @@ func (c *Client) verifySignature(ctx context.Context, raw string) ([]byte, error
 	return nil, fmt.Errorf("%w: signature: %v", ErrInvalidToken, lastErr)
 }
 
-func (c *Client) verificationKeys(ctx context.Context, kid, algorithm string, force bool) (*KeySet, []jose.JSONWebKey, error) {
-	set, err := c.JWKS(ctx, force)
-	if err != nil {
-		return nil, nil, err
+// candidates returns the keys that can verify alg, under kid when the token
+// names one. A nil set has none.
+func (s *KeySet) candidates(kid, alg string) []jose.JSONWebKey {
+	if s == nil {
+		return nil
 	}
 	var keys []jose.JSONWebKey
-	for _, key := range set.Keys {
-		if (kid != "" && key.KeyID != kid) || !CanVerify(key, algorithm) {
+	for _, key := range s.Keys {
+		if (kid != "" && key.KeyID != kid) || !CanVerify(key, alg) {
 			continue
 		}
 		keys = append(keys, key)
 	}
-	return set, keys, nil
+	return keys
 }
 
 // DescribeSkipped names the entries of a JWKS the client could not parse, or

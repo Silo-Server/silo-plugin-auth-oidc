@@ -47,8 +47,9 @@ role, and manages sessions. The plugin holds no Silo account logic.
   the sign-out URL, so a proxy in front of the provider must accept long URLs.
 - Caches discovery for one hour. Signing keys expire with discovery or
   sooner if the provider sets a shorter `Cache-Control: max-age`, accounting
-  for the response's `Age`. The plugin fetches keys again for each use with
-  `no-store` or `no-cache`. An unknown key ID can trigger an extra fetch
+  for the response's `Age`. With `no-store` or `no-cache`, as Keycloak and
+  Authelia send, the plugin keeps no copy and loads the keys again for every
+  sign-in and every re-check. An unknown key ID can trigger an extra fetch
   of a cached set at most once every 10 seconds. JWKS entries
   the plugin cannot parse, such as an Ed448 key or an RSA key above 8192 bits,
   are skipped rather than failing the whole set. The connection test lists

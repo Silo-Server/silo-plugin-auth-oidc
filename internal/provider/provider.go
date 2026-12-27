@@ -334,7 +334,7 @@ func (p *Provider) ExchangeCode(ctx context.Context, req *pluginv1.ExchangeCodeR
 		return p.denyFor("id_token", err), nil
 	}
 	sub, _ := idClaims["sub"].(string)
-	claims, err := p.withUserInfo(ctx, client, token.AccessToken, sub, idClaims)
+	claims, err := p.withUserInfo(ctx, client, token.AccessToken, sub, idClaims, nil)
 	if err != nil {
 		return p.denyFor("userinfo", err), nil
 	}
@@ -371,8 +371,8 @@ func (p *Provider) ExchangeCode(ctx context.Context, req *pluginv1.ExchangeCodeR
 }
 
 // withUserInfo fetches userinfo when the provider has an endpoint and merges
-// it over the ID token claims.
-func (p *Provider) withUserInfo(ctx context.Context, client *oidc.Client, accessToken, sub string, idClaims map[string]any) (map[string]any, error) {
+// it over the ID token claims. keys are those loaded for this check, if any.
+func (p *Provider) withUserInfo(ctx context.Context, client *oidc.Client, accessToken, sub string, idClaims map[string]any, keys *oidc.KeySet) (map[string]any, error) {
 	doc, err := client.Discovery(ctx)
 	if err != nil {
 		return nil, err
@@ -380,7 +380,7 @@ func (p *Provider) withUserInfo(ctx context.Context, client *oidc.Client, access
 	if doc.UserinfoEndpoint == "" {
 		return idClaims, nil
 	}
-	userinfo, err := client.UserInfo(ctx, accessToken, sub)
+	userinfo, err := client.UserInfo(ctx, accessToken, sub, keys)
 	if err != nil {
 		return nil, err
 	}
@@ -451,7 +451,7 @@ func (p *Provider) CheckAccount(ctx context.Context, req *pluginv1.CheckAccountR
 	if cfg.isGoogle() {
 		loadCtx, cancelLoad = withResponseReserve(ctx)
 	}
-	err = client.Prepare(loadCtx)
+	keys, err := client.Prepare(loadCtx)
 	cancelLoad()
 	if err != nil {
 		p.logger.Warn("account check skipped: provider metadata unavailable", "error", err)
@@ -546,7 +546,9 @@ func (p *Provider) CheckAccount(ctx context.Context, req *pluginv1.CheckAccountR
 	}
 	freshIDToken := token.IDToken != ""
 	if freshIDToken {
-		verified, err := client.VerifyIDToken(ctx, token.IDToken, state.refreshExpectations(idClaims))
+		expect := state.refreshExpectations(idClaims)
+		expect.Keys = keys
+		verified, err := client.VerifyIDToken(ctx, token.IDToken, expect)
 		if err != nil {
 			p.logger.Warn("account check: refreshed id_token rejected", "error", err)
 			if errors.Is(err, oidc.ErrOtherGrant) {
@@ -560,7 +562,7 @@ func (p *Provider) CheckAccount(ctx context.Context, req *pluginv1.CheckAccountR
 		claims = verified
 		state.idToken = token.IDToken
 	}
-	claims, err = p.withUserInfo(ctx, client, token.AccessToken, stored.sub, claims)
+	claims, err = p.withUserInfo(ctx, client, token.AccessToken, stored.sub, claims, keys)
 	if err != nil {
 		if errors.Is(err, oidc.ErrSubjectMismatch) {
 			p.logger.Warn("account check: userinfo subject mismatch", "error", err)
