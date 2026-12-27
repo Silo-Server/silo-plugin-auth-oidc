@@ -133,6 +133,8 @@ role, and manages sessions. The plugin holds no Silo account logic.
   on and the provider has an `end_session_endpoint`.
 - Serves the login-button icon from its own public `/assets/` route.
 
+The plugin refuses redirects at the token, UserInfo and PAR endpoints. The
+provider must publish their final HTTPS URLs in discovery.
 There is no option to skip TLS verification. For a provider with a private
 certificate authority, paste the CA certificate into **Custom CA certificate**.
 

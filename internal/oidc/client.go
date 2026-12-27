@@ -99,9 +99,7 @@ func (e *OAuthError) Error() string {
 	return fmt.Sprintf("%s answered %d %s", e.Endpoint, e.Status, e.Code)
 }
 
-// AnswerError is an answer from the pushed authorization request endpoint
-// that is neither a usable request_uri nor an OAuth error: a redirect, a
-// non-JSON 4xx, or a 2xx without a usable request_uri. It wraps ErrConfig.
+// AnswerError describes a redirect or an unusable PAR response. It wraps ErrConfig.
 // Reason is fixed text; it never quotes the answer.
 type AnswerError struct {
 	Endpoint string
@@ -672,7 +670,7 @@ func (c *Client) PushAuthorization(ctx context.Context, doc *Discovery, request 
 	if _, err := url.Parse(doc.AuthorizationEndpoint); err != nil {
 		return "", fmt.Errorf("%w: authorization endpoint: %v", ErrConfig, err)
 	}
-	status, body, err := c.postForm(ctx, parEndpoint, EndpointPAR, request.values(c.settings.ClientID), false)
+	status, body, err := c.postForm(ctx, parEndpoint, EndpointPAR, request.values(c.settings.ClientID))
 	if err != nil {
 		return "", err
 	}
@@ -808,12 +806,15 @@ func (c *Client) token(ctx context.Context, form url.Values) (*TokenResponse, er
 	if err != nil {
 		return nil, err
 	}
-	statusCode, body, err := c.postForm(ctx, doc.TokenEndpoint, EndpointToken, form, true)
+	statusCode, body, err := c.postForm(ctx, doc.TokenEndpoint, EndpointToken, form)
 	if err != nil {
 		return nil, err
 	}
 	if statusCode >= 500 {
 		return nil, fmt.Errorf("%w: token endpoint answered %d", ErrUnavailable, statusCode)
+	}
+	if statusCode >= 300 && statusCode < 400 {
+		return nil, &AnswerError{Endpoint: EndpointToken, Status: statusCode, Reason: "with a redirect, which Silo does not follow"}
 	}
 	if statusCode != http.StatusOK {
 		var oauthErr struct {
@@ -840,13 +841,20 @@ func (c *Client) token(ctx context.Context, form url.Values) (*TokenResponse, er
 	return &token, nil
 }
 
+// doWithCredentials sends a request only to the discovered endpoint. Even
+// HTTPS redirects can forward a bearer token or replay a POST's entire body.
+func (c *Client) doWithCredentials(req *http.Request) (*http.Response, error) {
+	client := *c.http
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return client.Do(req)
+}
+
 // postForm authenticates as the client and posts form to endpoint, the same
 // way for the token and PAR endpoints: client_secret_basic, client_secret_post,
 // or client_id alone without a secret. It returns the status and the body;
 // only a failure to reach the endpoint or read the answer is an error, and it
-// wraps ErrUnavailable. Without followRedirects a redirect is returned as the
-// answer. name is the endpoint's name in errors.
-func (c *Client) postForm(ctx context.Context, endpoint, name string, form url.Values, followRedirects bool) (int, []byte, error) {
+// wraps ErrUnavailable. Redirects are returned as the answer.
+func (c *Client) postForm(ctx context.Context, endpoint, name string, form url.Values) (int, []byte, error) {
 	headers := http.Header{}
 	switch c.settings.TokenAuthMethod {
 	case AuthMethodPost:
@@ -870,13 +878,7 @@ func (c *Client) postForm(ctx context.Context, endpoint, name string, form url.V
 	req.Header = headers
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
-	httpClient := c.http
-	if !followRedirects {
-		noRedirects := *c.http
-		noRedirects.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-		httpClient = &noRedirects
-	}
-	resp, err := httpClient.Do(req)
+	resp, err := c.doWithCredentials(req)
 	if err != nil {
 		return 0, nil, fmt.Errorf("%w: %s request: %v", ErrUnavailable, name, redactURLError(err))
 	}
@@ -905,7 +907,7 @@ func (c *Client) UserInfo(ctx context.Context, accessToken, expectedSubject stri
 	}
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 	req.Header.Set("Accept", "application/json, application/jwt")
-	resp, err := c.http.Do(req)
+	resp, err := c.doWithCredentials(req)
 	if err != nil {
 		return nil, fmt.Errorf("%w: userinfo request: %v", ErrUnavailable, redactURLError(err))
 	}
