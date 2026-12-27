@@ -519,7 +519,7 @@ func TestCheckAccountNeverLeaksSecretsInState(t *testing.T) {
 	p := newProvider(t, groupsSettings(idp))
 	account := signIn(t, p, idp, "alice").account
 	resp := checkAccount(t, p, account)
-	requireStateKeys(t, resp.GetAccount().GetRefreshState(), refreshToken, refreshIssuedAt, refreshGrantedAt, refreshIDToken, refreshSubject)
+	requireStateKeys(t, resp.GetAccount().GetRefreshState(), refreshToken, refreshIssuedAt, refreshGrantedAt, refreshIDToken, refreshSubject, refreshNonce)
 	if strings.Contains(resp.GetAccount().GetRefreshState().String(), idp.ClientSecret) {
 		t.Error("refresh_state contains the client secret")
 	}

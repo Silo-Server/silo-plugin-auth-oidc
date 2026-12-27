@@ -39,6 +39,8 @@ const (
 	refreshUncertain = "refresh_uncertain"
 	refreshIDToken   = "id_token"
 	refreshSubject   = "sub"
+	refreshNonce     = "grant_nonce"
+	refreshAuthTime  = "grant_auth_time"
 )
 
 const (
@@ -542,7 +544,7 @@ func (p *Provider) CheckAccount(ctx context.Context, req *pluginv1.CheckAccountR
 	}
 	freshIDToken := token.IDToken != ""
 	if freshIDToken {
-		verified, err := client.VerifyIDToken(ctx, token.IDToken, oidc.Expectations{Subject: stored.sub})
+		verified, err := client.VerifyIDToken(ctx, token.IDToken, state.refreshExpectations(idClaims))
 		if err != nil {
 			p.logger.Warn("account check: refreshed id_token rejected", "error", err)
 			return p.checkWithState(pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNAVAILABLE, nil, state)
@@ -804,6 +806,24 @@ type refreshFields struct {
 	uncertain bool
 	idToken   string
 	sub       string
+	nonce     string
+	authTime  *float64
+}
+
+// refreshExpectations preserves the sign-in claims a refreshed ID token can
+// omit before replacing the logout hint. This also upgrades older states
+// when their stored ID token still has those claims. The audience is checked
+// for equality on every replacement, so the stored token always supplies it.
+func (f *refreshFields) refreshExpectations(previous map[string]any) oidc.Expectations {
+	if f.nonce == "" {
+		f.nonce, _ = previous["nonce"].(string)
+	}
+	if f.authTime == nil {
+		if at, ok := previous["auth_time"].(float64); ok {
+			f.authTime = &at
+		}
+	}
+	return oidc.Expectations{Subject: f.sub, Audience: previous["aud"], Nonce: f.nonce, AuthTime: f.authTime}
 }
 
 // rememberGoogleCap keeps the absolute lifetime that applied to an existing
@@ -826,7 +846,7 @@ func (f refreshFields) withoutRefresh() refreshFields {
 
 func parseRefreshFields(state *structpb.Struct) refreshFields {
 	fields := state.GetFields()
-	return refreshFields{
+	f := refreshFields{
 		refresh:   fields[refreshToken].GetStringValue(),
 		expiresAt: unixField(fields[refreshExpiresAt]),
 		issuedAt:  unixField(fields[refreshIssuedAt]),
@@ -835,7 +855,12 @@ func parseRefreshFields(state *structpb.Struct) refreshFields {
 		uncertain: fields[refreshUncertain].GetBoolValue(),
 		idToken:   fields[refreshIDToken].GetStringValue(),
 		sub:       fields[refreshSubject].GetStringValue(),
+		nonce:     fields[refreshNonce].GetStringValue(),
 	}
+	if value, ok := fields[refreshAuthTime].GetKind().(*structpb.Value_NumberValue); ok {
+		f.authTime = &value.NumberValue
+	}
+	return f
 }
 
 func unixField(value *structpb.Value) time.Time {
@@ -849,6 +874,12 @@ func (f refreshFields) toStruct() (*structpb.Struct, error) {
 	fields := map[string]any{}
 	if f.refresh != "" {
 		fields[refreshToken] = f.refresh
+		if f.nonce != "" {
+			fields[refreshNonce] = f.nonce
+		}
+		if f.authTime != nil {
+			fields[refreshAuthTime] = *f.authTime
+		}
 		for name, at := range map[string]time.Time{
 			refreshExpiresAt: f.expiresAt, refreshIssuedAt: f.issuedAt, refreshGrantedAt: f.grantedAt, refreshCapAt: f.capAt,
 		} {

@@ -21,8 +21,11 @@ type Expectations struct {
 	// Nonce must match the nonce claim when CheckNonce is set.
 	Nonce      string
 	CheckNonce bool
-	// Subject, when set, must equal the sub claim (refreshed tokens).
-	Subject string
+	// On refresh, compare the full audience and subject with the previous
+	// ID token, and any nonce or auth_time with the original sign-in.
+	Subject  string
+	Audience any
+	AuthTime *float64
 }
 
 // VerifyIDToken checks the signature, iss, aud/azp, exp, iat, nbf, sub and,
@@ -196,8 +199,24 @@ func (c *Client) checkClaims(claims map[string]any, expect Expectations) error {
 	if sub == "" {
 		return fmt.Errorf("%w: sub is missing", ErrInvalidToken)
 	}
-	if expect.Subject != "" && sub != expect.Subject {
-		return fmt.Errorf("%w: sub changed", ErrInvalidToken)
+	if expect.Subject != "" {
+		if sub != expect.Subject {
+			return fmt.Errorf("%w: sub changed", ErrInvalidToken)
+		}
+		// OIDC Core 12.2. Reordering audiences or spelling a single
+		// audience as a one-element array does not change the recipients.
+		previous, current := audiences(expect.Audience), audiences(claims["aud"])
+		slices.Sort(previous)
+		slices.Sort(current)
+		if !slices.Equal(previous, current) {
+			return fmt.Errorf("%w: aud changed on refresh", ErrInvalidToken)
+		}
+		if value, present := claims["auth_time"]; present {
+			at, ok := value.(float64)
+			if !ok || (expect.AuthTime != nil && at != *expect.AuthTime) {
+				return fmt.Errorf("%w: invalid or changed auth_time on refresh", ErrInvalidToken)
+			}
+		}
 	}
 	now := time.Now()
 	exp, ok := numericDate(claims["exp"])
@@ -217,7 +236,9 @@ func (c *Client) checkClaims(claims map[string]any, expect Expectations) error {
 	if nbf, ok := numericDate(claims["nbf"]); ok && nbf.After(now.Add(clockSkew)) {
 		return fmt.Errorf("%w: token not valid yet", ErrInvalidToken)
 	}
-	if expect.CheckNonce {
+	// A refresh may omit nonce. If it returns one, we must still be able
+	// to match it to the original request, including after earlier refreshes.
+	if _, present := claims["nonce"]; expect.CheckNonce || (expect.Subject != "" && present) {
 		nonce, _ := claims["nonce"].(string)
 		if expect.Nonce == "" || subtle.ConstantTimeCompare([]byte(nonce), []byte(expect.Nonce)) != 1 {
 			return fmt.Errorf("%w: nonce does not match", ErrInvalidToken)

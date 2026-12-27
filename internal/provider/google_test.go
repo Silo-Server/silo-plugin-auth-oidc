@@ -926,7 +926,7 @@ func TestAnotherIssuerRecordsNoCap(t *testing.T) {
 	requireStateKeys(t, account.GetRefreshState(), refreshToken, refreshIssuedAt, refreshGrantedAt, refreshIDToken, refreshSubject)
 	resp := checkAccount(t, p, account)
 	requireStatus(t, resp, pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_ACTIVE)
-	requireStateKeys(t, resp.GetAccount().GetRefreshState(), refreshToken, refreshIssuedAt, refreshGrantedAt, refreshIDToken, refreshSubject)
+	requireStateKeys(t, resp.GetAccount().GetRefreshState(), refreshToken, refreshIssuedAt, refreshGrantedAt, refreshIDToken, refreshSubject, refreshNonce)
 
 	capped := withStateFields(t, account, func(fields map[string]any) {
 		fields[refreshCapAt] = float64(time.Now().Add(-day).Unix())
