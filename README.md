@@ -53,7 +53,9 @@ role, and manages sessions. The plugin holds no Silo account logic.
   key the plugin parsed can verify it.
 - Always calls userinfo when the provider has an endpoint and merges it over
   the ID token claims, because Authelia 4.39 and Zitadel put profile, email,
-  and group claims only there. Userinfo never overrides `iss`, `sub`, `tid`,
+  and group claims only there. A signed UserInfo response must name the
+  exact issuer and include the client ID in its audience. Every response
+  must include the ID token's subject. Userinfo never overrides `iss`, `sub`, `tid`,
   `oid`, or the other token claims.
 - Keys accounts by the exact issuer, `|`, and `sub`. For Microsoft Entra ID it
   uses tenant ID `|` object ID, because Entra's `sub` differs per application.

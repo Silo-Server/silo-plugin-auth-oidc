@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -63,12 +64,12 @@ func (c *Client) verifySignedUserInfo(ctx context.Context, raw string) (map[stri
 	if err != nil {
 		return nil, err
 	}
-	// Exact, even with SchemelessIssuer: Google's userinfo is plain JSON, so
-	// the schemeless form has never been seen here.
-	if iss, ok := claims["iss"]; ok && iss != c.settings.Issuer {
+	// OIDC Core 5.3.2 requires both claims on signed responses. Google's
+	// schemeless issuer exception applies only to ID tokens.
+	if claims["iss"] != c.settings.Issuer {
 		return nil, fmt.Errorf("%w: signed userinfo iss does not match the issuer", ErrInvalidToken)
 	}
-	if _, ok := claims["aud"]; ok && !audienceContains(claims["aud"], c.settings.ClientID) {
+	if !slices.Contains(audiences(claims["aud"]), c.settings.ClientID) {
 		return nil, fmt.Errorf("%w: signed userinfo aud does not include the client ID", ErrInvalidToken)
 	}
 	return claims, nil
@@ -266,7 +267,7 @@ func IssuedTo(claims map[string]any, clientID string) bool {
 }
 
 func checkClient(claims map[string]any, clientID string) error {
-	if !audienceContains(claims["aud"], clientID) {
+	if !slices.Contains(audiences(claims["aud"]), clientID) {
 		return fmt.Errorf("%w: aud does not include the client ID", ErrInvalidToken)
 	}
 	if azp, present := claims["azp"]; present && azp != clientID {
@@ -275,18 +276,26 @@ func checkClient(claims map[string]any, clientID string) error {
 	return nil
 }
 
-func audienceContains(aud any, clientID string) bool {
+// audiences accepts a string or an array of strings. A malformed entry
+// invalidates the whole claim, even if another entry matches this client.
+func audiences(aud any) []string {
 	switch value := aud.(type) {
 	case string:
-		return value == clientID
-	case []any:
-		for _, entry := range value {
-			if s, ok := entry.(string); ok && s == clientID {
-				return true
-			}
+		if value != "" {
+			return []string{value}
 		}
+	case []any:
+		out := make([]string, len(value))
+		for i, entry := range value {
+			s, ok := entry.(string)
+			if !ok || s == "" {
+				return nil
+			}
+			out[i] = s
+		}
+		return out
 	}
-	return false
+	return nil
 }
 
 func numericDate(value any) (time.Time, bool) {
