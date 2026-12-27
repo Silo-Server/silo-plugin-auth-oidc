@@ -778,8 +778,8 @@ const (
 // invalid_client error or an HTTP 401 (Keycloak answers 401
 // unauthorized_client). When its answer is inconclusive, an
 // authorization_code grant with a made-up code may still confirm the
-// credentials. The returned detail names the error codes seen. An error
-// means the token endpoint could not be reached.
+// credentials. The returned detail names the error codes seen. Both probes
+// report transport errors and unusable responses, including redirects.
 func (c *Client) ProbeClientAuth(ctx context.Context, redirectURI string) (ProbeResult, string, error) {
 	refresh := url.Values{}
 	refresh.Set("grant_type", "refresh_token")
@@ -807,12 +807,12 @@ func (c *Client) ProbeClientAuth(ctx context.Context, redirectURI string) (Probe
 	switch {
 	case err == nil:
 		return ProbeAccepted, first, nil
-	case errors.As(err, &tokenErr) && tokenErr.Code == "invalid_grant":
+	case !errors.As(err, &tokenErr):
+		return ProbeInconclusive, first, err
+	case tokenErr.Code == "invalid_grant":
 		return ProbeAccepted, first + ", " + tokenErr.Code, nil
-	case errors.As(err, &tokenErr):
-		return ProbeInconclusive, first + ", " + tokenErr.Code, nil
 	default:
-		return ProbeInconclusive, first, nil
+		return ProbeInconclusive, first + ", " + tokenErr.Code, nil
 	}
 }
 

@@ -152,7 +152,7 @@ func (p *Provider) TestConnection(ctx context.Context, req *pluginv1.AuthTestCon
 	verdict, seen, probeErr := client.ProbeClientAuth(ctx, probeRedirectURI)
 	switch {
 	case probeErr != nil:
-		run.fail(stepClient, "Client credentials accepted", "Token endpoint unreachable: "+probeErr.Error())
+		run.fail(stepClient, "Client credentials accepted", "Token endpoint check failed: "+probeErr.Error())
 		return run.response(), nil
 	case verdict == oidc.ProbeRejected:
 		run.fail(stepClient, "Client credentials accepted", fmt.Sprintf("The provider rejected the client ID or secret (%s).", seen))
