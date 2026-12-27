@@ -196,10 +196,10 @@ func TestExternalSubjectModes(t *testing.T) {
 
 func TestBuildAccountGates(t *testing.T) {
 	claims := map[string]any{"iss": "https://idp.example", "sub": "s", "groups": []any{"users"}}
-	if _, err := buildAccount(Config{SubjectMode: SubjectAuto, GroupsClaim: "groups", AllowedGroups: []string{"admins"}}, claims); !errors.Is(err, errNotPermitted) {
+	if _, err := buildAccount(Config{SubjectMode: SubjectAuto, GroupsClaim: "groups", AllowedGroups: []string{"admins"}}, claims, true); !errors.Is(err, errNotPermitted) {
 		t.Errorf("allowed-groups gate: err = %v", err)
 	}
-	account, err := buildAccount(Config{SubjectMode: SubjectAuto, GroupsClaim: "groups", AdminGroups: []string{"admins"}}, claims)
+	account, err := buildAccount(Config{SubjectMode: SubjectAuto, GroupsClaim: "groups", AdminGroups: []string{"admins"}}, claims, true)
 	if err != nil || account.GetManagedRole() != pluginv1.AuthManagedRole_AUTH_MANAGED_ROLE_USER {
 		t.Errorf("admin groups set, not a member: role = %v, err = %v", account.GetManagedRole(), err)
 	}
@@ -297,14 +297,14 @@ func TestEmailVerifiedOnlyForTheEmailClaim(t *testing.T) {
 		"email": "verified@example.com", "email_verified": true,
 		"preferred_username": "editable@example.com",
 	}
-	account, err := buildAccount(Config{SubjectMode: SubjectAuto, EmailClaim: "preferred_username"}, claims)
+	account, err := buildAccount(Config{SubjectMode: SubjectAuto, EmailClaim: "preferred_username"}, claims, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if account.GetEmail() != "editable@example.com" || account.EmailVerified != nil {
 		t.Errorf("remapped email: email = %q, email_verified = %v; want unset", account.GetEmail(), account.EmailVerified)
 	}
-	account, err = buildAccount(Config{SubjectMode: SubjectAuto, EmailClaim: "email"}, claims)
+	account, err = buildAccount(Config{SubjectMode: SubjectAuto, EmailClaim: "email"}, claims, true)
 	if err != nil || account.EmailVerified == nil || !account.GetEmailVerified() {
 		t.Errorf("standard email: email_verified = %v, err = %v; want true", account.EmailVerified, err)
 	}

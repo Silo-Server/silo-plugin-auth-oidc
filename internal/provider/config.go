@@ -397,6 +397,49 @@ func (c Config) RequestedScopes() []string {
 	return scopes
 }
 
+// googleScopeProblems checks the scopes that would reach Google. Keep this
+// check on authorization requests so it cannot interrupt an existing grant.
+func (c Config) googleScopeProblems(scopes []string) []string {
+	var problems []string
+	if !slices.ContainsFunc(scopes, func(scope string) bool {
+		name := googleIdentityScope(scope)
+		return name == "email" || name == "profile"
+	}) {
+		problems = append(problems, "Google requires email, profile or both in addition to openid. Add email or profile to Scopes.")
+	}
+	if slices.Contains(scopes, "groups") {
+		var remedies []string
+		if c.RequestGroupsScope {
+			remedies = append(remedies, "turn Request the groups scope off")
+		}
+		if slices.Contains(c.Scopes, "groups") {
+			remedies = append(remedies, "remove groups from Scopes")
+		}
+		problems = append(problems, "Google has no groups scope and is reported to refuse a sign-in that asks for it: "+
+			strings.Join(remedies, " and ")+".")
+	}
+	if slices.Contains(scopes, "offline_access") {
+		problems = append(problems, "Google has no offline_access scope and is reported to refuse a sign-in that asks for it:"+
+			" remove offline_access from Scopes; Request offline access sends access_type=offline instead.")
+	}
+	return problems
+}
+
+// googleIdentityScope returns the discovery name for an identity scope,
+// including Google's URL aliases, or an empty string for any other scope.
+func googleIdentityScope(scope string) string {
+	switch scope {
+	case "openid", "email", "profile":
+		return scope
+	case "https://www.googleapis.com/auth/userinfo.email":
+		return "email"
+	case "https://www.googleapis.com/auth/userinfo.profile":
+		return "profile"
+	default:
+		return ""
+	}
+}
+
 func (c Config) clientSettings() oidc.Settings {
 	return oidc.Settings{
 		Issuer:          c.Issuer,

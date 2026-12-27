@@ -228,6 +228,9 @@ func (c Config) authRequest(prompt string, linking bool) (oidc.AuthRequest, erro
 	if !c.isGoogle() {
 		return request, nil
 	}
+	if problems := c.googleScopeProblems(request.Scopes); len(problems) > 0 {
+		return oidc.AuthRequest{}, errors.New(strings.Join(problems, " "))
+	}
 	if c.googleOffline() {
 		request.AccessType = "offline"
 	}
@@ -337,11 +340,14 @@ func (p *Provider) ExchangeCode(ctx context.Context, req *pluginv1.ExchangeCodeR
 		return p.denyFor("id_token", err), nil
 	}
 	sub, _ := idClaims["sub"].(string)
-	claims, err := p.withUserInfo(ctx, client, token.AccessToken, sub, idClaims, keys)
+	claims, err := cfg.withUserInfo(ctx, client, token.AccessToken, sub, idClaims, keys)
 	if err != nil {
 		return p.denyFor("userinfo", err), nil
 	}
-	account, err := buildAccount(cfg, claims)
+	account, err := buildAccount(cfg, claims, true)
+	if errors.Is(err, errInvalidGoogleDomain) {
+		return deny(pluginv1.AuthDenial_AUTH_DENIAL_NOT_PERMITTED, err.Error()), nil
+	}
 	if errors.Is(err, errNotPermitted) {
 		return deny(pluginv1.AuthDenial_AUTH_DENIAL_NOT_PERMITTED, "the account is not in an allowed group"), nil
 	}
@@ -375,17 +381,15 @@ func (p *Provider) ExchangeCode(ctx context.Context, req *pluginv1.ExchangeCodeR
 
 // withUserInfo fetches userinfo when the provider has an endpoint and merges
 // it over the ID token claims. keys belong to this sign-in or check only.
-func (p *Provider) withUserInfo(ctx context.Context, client *oidc.Client, accessToken, sub string, idClaims map[string]any, keys *oidc.KeySet) (map[string]any, error) {
-	doc, err := client.Discovery(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if doc.UserinfoEndpoint == "" {
-		return idClaims, nil
-	}
+func (c Config) withUserInfo(ctx context.Context, client *oidc.Client, accessToken, sub string, idClaims map[string]any, keys *oidc.KeySet) (map[string]any, error) {
 	userinfo, err := client.UserInfo(ctx, accessToken, sub, keys)
 	if err != nil {
 		return nil, err
+	}
+	if c.isGoogle() {
+		// Only the verified ID token can establish a hosted domain. This
+		// also prevents userinfo supplying hd when a refresh omits the token.
+		delete(userinfo, "hd")
 	}
 	return mergeClaims(idClaims, userinfo), nil
 }
@@ -563,7 +567,7 @@ func (p *Provider) CheckAccount(ctx context.Context, req *pluginv1.CheckAccountR
 		keys = verifiedKeys
 		state.idToken = token.IDToken
 	}
-	claims, err = p.withUserInfo(ctx, client, token.AccessToken, stored.sub, claims, keys)
+	claims, err = cfg.withUserInfo(ctx, client, token.AccessToken, stored.sub, claims, keys)
 	if err != nil {
 		if errors.Is(err, oidc.ErrSubjectMismatch) {
 			p.logger.Warn("account check: userinfo subject mismatch", "error", err)
@@ -582,7 +586,11 @@ func (p *Provider) CheckAccount(ctx context.Context, req *pluginv1.CheckAccountR
 			return p.checkWithState(pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNSUPPORTED, nil, state)
 		}
 	}
-	account, err := buildAccount(cfg, claims)
+	account, err := buildAccount(cfg, claims, freshIDToken)
+	if errors.Is(err, errInvalidGoogleDomain) {
+		p.logger.Warn("account check: cannot re-check the Google domain", "error", err)
+		return p.checkWithState(pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNSUPPORTED, nil, state)
+	}
 	if errors.Is(err, errNotPermitted) {
 		return p.checkWithState(pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_NOT_PERMITTED, nil, state)
 	}

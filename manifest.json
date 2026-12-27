@@ -196,7 +196,7 @@
             "control": "ADMIN_FORM_CONTROL_TEXT",
             "default_value": "openid profile email",
             "placeholder": "openid profile email",
-            "description": "Space-separated. openid is always sent. Zitadel roles need urn:zitadel:iam:org:projects:roles."
+            "description": "Space-separated. openid is always sent. For Google, include email, profile or both. Zitadel roles need urn:zitadel:iam:org:projects:roles."
           },
           {
             "key": "request_groups_scope",
@@ -359,7 +359,7 @@
             "control": "ADMIN_FORM_CONTROL_TEXT",
             "default_value": "groups",
             "placeholder": "groups",
-            "description": "A list of names, or an object whose keys are the groups. Zitadel: urn:zitadel:iam:org:project:roles. Dots walk into nested claims, as in realm_access.roles."
+            "description": "A list of names, or an object whose keys are the groups. For Google Workspace, use hd to match the domain in the verified ID token. Zitadel: urn:zitadel:iam:org:project:roles. Dots walk into nested claims, as in realm_access.roles."
           },
           {
             "key": "picture",

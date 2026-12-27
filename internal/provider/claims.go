@@ -33,6 +33,10 @@ var microsoftIssuerHosts = []string{
 // errNotPermitted is returned when the account fails the allowed-groups rule.
 var errNotPermitted = errors.New("not in an allowed group")
 
+// A malformed domain cannot authorize a sign-in or establish that someone
+// left an organization during a re-check.
+var errInvalidGoogleDomain = errors.New("the Google ID token has an unusable hd claim")
+
 // mergeClaims overlays userinfo on the ID token claims, except the protected
 // claims, which keep the verified token's values.
 func mergeClaims(idToken, userinfo map[string]any) map[string]any {
@@ -268,10 +272,10 @@ func asciiEqualFold(a, b string) bool {
 	return true
 }
 
-func memberOfAny(configured, actual []string) bool {
+func memberOfAny(configured, actual []string, matches func(string, string) bool) bool {
 	for _, want := range configured {
 		for _, have := range actual {
-			if groupMatches(want, have) {
+			if matches(want, have) {
 				return true
 			}
 		}
@@ -357,21 +361,52 @@ func isMicrosoftIssuer(issuer string) bool {
 	return slices.Contains(microsoftIssuerHosts, strings.ToLower(parsed.Hostname()))
 }
 
+// googleDomain reads a single hosted domain from the current ID token.
+// Google defines a missing hd as no hosted domain. Without a fresh ID token
+// membership is unknown, as it is for a malformed claim.
+// https://developers.google.com/identity/openid-connect/openid-connect#an-id-tokens-payload
+func (c Config) googleDomain(claims map[string]any, freshIDToken bool) ([]string, *pluginv1.AuthGroupMembership) {
+	if !freshIDToken {
+		return nil, nil
+	}
+	raw, present := claims["hd"]
+	if !present {
+		return nil, &pluginv1.AuthGroupMembership{Source: groupSource(c.Issuer, c.ClientID, "hd")}
+	}
+	domain, ok := raw.(string)
+	if !ok || domain == "" || domain != strings.TrimSpace(domain) || strings.ContainsAny(domain, "/@*") {
+		return nil, nil
+	}
+	return []string{domain}, groupMembership(claims, "hd", c.Issuer, c.ClientID)
+}
+
 // buildAccount maps verified claims to the typed response and applies the
 // group rules. It returns errNotPermitted when the allowed-groups rule fails.
-func buildAccount(cfg Config, claims map[string]any) (*pluginv1.AuthenticateResponse, error) {
+func buildAccount(cfg Config, claims map[string]any, freshIDToken bool) (*pluginv1.AuthenticateResponse, error) {
 	subject, err := externalSubject(cfg, claims)
 	if err != nil {
 		return nil, err
 	}
-	groups := extractGroups(claims, cfg.GroupsClaim)
-	if len(cfg.AllowedGroups) > 0 && !memberOfAny(cfg.AllowedGroups, groups) {
+	var groups []string
+	var membership *pluginv1.AuthGroupMembership
+	matches := groupMatches
+	if cfg.isGoogle() && cfg.GroupsClaim == "hd" {
+		groups, membership = cfg.googleDomain(claims, freshIDToken)
+		if membership == nil && cfg.hasGroupRules() {
+			return nil, errInvalidGoogleDomain
+		}
+		matches = asciiEqualFold
+	} else {
+		groups = extractGroups(claims, cfg.GroupsClaim)
+		membership = groupMembership(claims, cfg.GroupsClaim, cfg.Issuer, cfg.ClientID)
+	}
+	if len(cfg.AllowedGroups) > 0 && !memberOfAny(cfg.AllowedGroups, groups, matches) {
 		return nil, errNotPermitted
 	}
 	role := pluginv1.AuthManagedRole_AUTH_MANAGED_ROLE_UNSPECIFIED
 	if len(cfg.AdminGroups) > 0 {
 		role = pluginv1.AuthManagedRole_AUTH_MANAGED_ROLE_USER
-		if memberOfAny(cfg.AdminGroups, groups) {
+		if memberOfAny(cfg.AdminGroups, groups, matches) {
 			role = pluginv1.AuthManagedRole_AUTH_MANAGED_ROLE_ADMIN
 		}
 	}
@@ -386,8 +421,6 @@ func buildAccount(cfg Config, claims map[string]any) (*pluginv1.AuthenticateResp
 		Groups:          groups,
 		PictureUrl:      pictureURL(claims, cfg.PictureClaim),
 		ManagedRole:     role,
-		// The configured issuer, not iss: a re-check without a fresh ID token
-		// reuses the stored iss, while the groups came from this issuer.
-		GroupMembership: groupMembership(claims, cfg.GroupsClaim, cfg.Issuer, cfg.ClientID),
+		GroupMembership: membership,
 	}, nil
 }

@@ -59,7 +59,7 @@ role, and manages sessions. The plugin holds no Silo account logic.
 - Always calls userinfo when the provider has an endpoint and merges it over
   the ID token claims, because Authelia 4.39 and Zitadel put profile, email,
   and group claims only there. Userinfo never overrides `iss`, `sub`, `tid`,
-  `oid`, or the other token claims.
+  `oid`, Google's `hd`, or the other token claims.
 - Keys accounts by the exact issuer, `|`, and `sub`. For Microsoft Entra ID it
   uses tenant ID `|` object ID, because Entra's `sub` differs per application.
 - Passes `email_verified` through unchanged: true, false, or unset. It is
@@ -257,11 +257,17 @@ Google sends no `groups` claim, so with the default groups claim an **Allowed
 groups** rule refuses everyone, and an **Admin groups** rule makes everyone a
 regular user. To admit only the accounts of one Google Workspace or Cloud
 organization, set **Groups claim** to `hd` and enter its domain, such as
-`example.com`, under **Allowed groups**. Enter each domain on its own line;
-subdomains and wildcards do not match. Google sends
+`example.com`, under **Allowed groups**. Enter each domain on its own line.
+Silo matches the full domain, ignoring ASCII case. Subdomains and wildcards
+do not match.
+
+Silo reads Google's
 [`hd`](https://developers.google.com/identity/openid-connect/openid-connect#an-id-tokens-payload)
-only for accounts that belong to an organization, and names it as the claim
-to check when access is limited to a domain.
+only from the verified ID token. If that token has no `hd`, the account
+belongs to no hosted domain and matches no domain rule. A malformed `hd`
+blocks sign-in when domain rules apply. If a refresh returns a malformed
+`hd` or no ID token at all, Silo cannot re-check domain membership. When a
+rule requires it, Silo falls back to its absolute session age limit.
 
 Leave Silo's **Match existing accounts by email** off unless the project
 admits only your own organization. Google marks an address as verified when
@@ -270,10 +276,16 @@ the Google Account is created, and for an address that is neither
 [does not vouch](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token)
 for who holds the mailbox today.
 
-**Setup.** Leave **Request the groups scope** off. Test Connection fails if
-Silo would request `groups` or `offline_access`, if **Allowed groups** requires
-the default `groups` claim, or if **Account key** is set to Entra. For Google
-use Automatic or Issuer and subject. Google offers no PAR and no logout
+**Setup.** Keep the default **Scopes** (`openid profile email`) or include
+`email`, `profile`, or both. Their Google userinfo URL equivalents also
+work. Silo always adds `openid`. Leave **Request the groups scope** off.
+For offline access, turn on **Request offline access** so Silo sends
+`access_type=offline`. Test Connection and sign-in reject requests missing
+both identity scopes or containing `groups` or `offline_access`.
+
+Test Connection also fails if **Allowed groups** requires the default
+`groups` claim or **Account key** is set to Entra. For Google use Automatic
+or Issuer and subject. Google offers no PAR and no logout
 endpoint. Give Silo a Google Cloud project of its own, not
 only a client ID of its own: Google keeps consent per project, and revoking
 any app's access in a project ends the refresh tokens of every client in it,

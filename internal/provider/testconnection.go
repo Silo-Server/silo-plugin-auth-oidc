@@ -226,22 +226,9 @@ func (p *Provider) TestConnection(ctx context.Context, req *pluginv1.AuthTestCon
 		default:
 			scopeMessage += " Allowed groups admits only the Google Accounts whose " + cfg.GroupsClaim + " claim matches."
 		}
-		if slices.Contains(requested, "groups") {
+		if problems := cfg.googleScopeProblems(requested); len(problems) > 0 {
 			signInBlocked = true
-			var remedies []string
-			if cfg.RequestGroupsScope {
-				remedies = append(remedies, "turn Request the groups scope off")
-			}
-			if slices.Contains(cfg.Scopes, "groups") {
-				remedies = append(remedies, "remove groups from Scopes")
-			}
-			scopeMessage += " Google has no groups scope and is reported to refuse a sign-in that asks for it: " +
-				strings.Join(remedies, " and ") + "."
-		}
-		if slices.Contains(requested, "offline_access") {
-			signInBlocked = true
-			scopeMessage += " Google has no offline_access scope and is reported to refuse a sign-in that asks for it:" +
-				" remove offline_access from Scopes; Request offline access sends access_type=offline instead."
+			scopeMessage += " " + strings.Join(problems, " ")
 		}
 		scopeMessage += " Google cannot be asked to make a signed-in person log in again, so for account linking and Always ask for credentials (login)" +
 			" Silo asks Google for its account picker instead."
@@ -327,21 +314,6 @@ func (p *Provider) TestConnection(ctx context.Context, req *pluginv1.AuthTestCon
 
 // Google may expire a refresh token after six months without use.
 const googleIdleLifetime = 180 * 24 * time.Hour
-
-// googleIdentityScope returns the discovery name for a scope exempt from
-// Google's seven-day Testing limit, or an empty string for any other scope.
-func googleIdentityScope(scope string) string {
-	switch scope {
-	case "openid", "email", "profile":
-		return scope
-	case "https://www.googleapis.com/auth/userinfo.email":
-		return "email"
-	case "https://www.googleapis.com/auth/userinfo.profile":
-		return "profile"
-	default:
-		return ""
-	}
-}
 
 // pushedAuthorization runs the par step and reports whether the test goes on.
 // When the staged settings would use PAR it pushes a test request through the
