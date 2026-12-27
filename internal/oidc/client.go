@@ -595,13 +595,20 @@ func (c *Client) JWKS(ctx context.Context, force bool) (*KeySet, error) {
 	return &set, nil
 }
 
-// Prepare loads discovery and the signing keys, so the calls that follow do
-// not wait on them. A caller with a deadline runs it before deciding whether
-// enough time is left for a grant it cannot take back. It passes the returned
-// keys on to those calls even when the provider forbids caching them.
+// Prepare loads discovery and any expected public keys before the caller
+// decides whether enough time is left to redeem a refresh token. It returns
+// keys for this check even when the provider forbids caching them.
 func (c *Client) Prepare(ctx context.Context) (*KeySet, error) {
-	if _, err := c.Discovery(ctx); err != nil {
+	doc, err := c.Discovery(ctx)
+	if err != nil {
 		return nil, err
+	}
+	// An outage at the JWKS endpoint must not hide a revocation when only
+	// HS256 is advertised and enabled. A token that actually uses a public
+	// key still triggers a JWKS fetch during signature verification.
+	algs := doc.IDTokenSigningAlgValuesSupported
+	if len(algs) == 1 && SignedWithClientSecret(algs[0]) && c.AcceptsAlgorithm(algs[0]) {
+		return nil, nil
 	}
 	return c.JWKS(ctx, false)
 }

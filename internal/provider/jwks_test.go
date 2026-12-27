@@ -94,18 +94,87 @@ func TestSignedUserinfoRotatesKeyDuringSignIn(t *testing.T) {
 	}
 }
 
-func TestHS256SignInWithSignedUserinfoNeedsNoJWKS(t *testing.T) {
+func TestHS256SignInAndCheckWithSignedUserinfoNeedNoJWKS(t *testing.T) {
 	idp := newIdP(t)
 	idp.Set(func(idp *oidctest.IdP) {
 		idp.HS256, idp.SignedUserinfo = true, true
 		idp.JWKSStatus = http.StatusServiceUnavailable
 	})
-	cfg := baseSettings(idp)
+	cfg := withLifetime(baseSettings(idp), "30d")
 	cfg.connection["allow_hs256"] = true
-	requireAccount(t, signIn(t, newProvider(t, cfg), idp, "alice").account)
+	p := newProvider(t, cfg)
+	account := signIn(t, p, idp, "alice").account
+	requireAccount(t, account)
+	recheck(t, p, account, statusActive)
+	idp.Revoke()
+	recheck(t, p, account, statusNotPermitted)
 	if hits, _ := idp.Counts(); hits != 0 {
 		t.Errorf("JWKS fetched %d times for HS256, want 0", hits)
 	}
+}
+
+func TestCheckPreloadsJWKSUnlessHS256AloneIsEnabled(t *testing.T) {
+	idp := newIdP(t)
+	idp.Set(func(i *oidctest.IdP) { i.HS256 = true })
+	cfg := baseSettings(idp)
+	cfg.connection["allow_hs256"] = true
+	account := signIn(t, newProvider(t, cfg), idp, "alice").account
+	requireAccount(t, account)
+	for _, tc := range []struct {
+		name  string
+		algs  []string
+		allow bool
+	}{
+		{"no opt-in", []string{"HS256"}, false},
+		{"mixed", []string{"HS256", "RS256"}, true},
+		{"unknown", []string{"unknown"}, true},
+		{"empty", []string{}, true},
+		{"missing", nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			idp.Set(func(i *oidctest.IdP) {
+				i.JWKSStatus = http.StatusServiceUnavailable
+				i.MutateDiscovery = func(doc map[string]any) {
+					if tc.algs == nil {
+						delete(doc, "id_token_signing_alg_values_supported")
+					} else {
+						doc["id_token_signing_alg_values_supported"] = tc.algs
+					}
+				}
+			})
+			cfg.connection["allow_hs256"] = tc.allow
+			before, _ := idp.Counts()
+			grants := tokenCount(idp)
+			requireStatus(t, checkAccount(t, newProvider(t, cfg), account), statusUnavailable)
+			if after, _ := idp.Counts(); after != before+1 || tokenCount(idp) != grants {
+				t.Error("check must load keys before redeeming the refresh token")
+			}
+		})
+	}
+}
+
+// Discovery guides preloading. The actual signature still decides which
+// key must verify the refreshed token.
+func TestHS256DiscoveryStillVerifiesRefreshedTokens(t *testing.T) {
+	idp := newIdP(t)
+	idp.Set(func(i *oidctest.IdP) { i.HS256 = true })
+	cfg := baseSettings(idp)
+	cfg.connection["allow_hs256"] = true
+	p := newProvider(t, cfg)
+	account := signIn(t, p, idp, "alice").account
+	requireAccount(t, account)
+	idp.Set(func(i *oidctest.IdP) { i.SignWithForeignKey = true })
+	recheck(t, p, account, statusUnavailable)
+	if hits, _ := idp.Counts(); hits != 0 {
+		t.Errorf("JWKS fetched %d times for a wrong HS256 signature", hits)
+	}
+	idp.Set(func(i *oidctest.IdP) { i.HS256 = false })
+	recheck(t, p, account, statusUnavailable)
+	if hits, _ := idp.Counts(); hits != 1 {
+		t.Errorf("JWKS fetched %d times for an unexpected RSA signature, want 1", hits)
+	}
+	idp.Set(func(i *oidctest.IdP) { i.SignWithForeignKey = false })
+	recheck(t, p, account, statusActive)
 }
 
 func TestSignInSkipsJWKSEntriesThePluginCannotUse(t *testing.T) {
