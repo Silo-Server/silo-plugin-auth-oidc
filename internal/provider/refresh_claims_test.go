@@ -22,8 +22,10 @@ func TestRefreshKeepsOriginalNonceAcrossRotations(t *testing.T) {
 		valid  bool
 	}{
 		{"omitted", nil, true},
-		{"empty", func(c map[string]any) { c["nonce"] = "" }, true},
-		{"null", func(c map[string]any) { c["nonce"] = nil }, true},
+		{"empty", func(c map[string]any) { c["nonce"] = "" }, false},
+		{"null", func(c map[string]any) { c["nonce"] = nil }, false},
+		{"number", func(c map[string]any) { c["nonce"] = 42 }, false},
+		{"array", func(c map[string]any) { c["nonce"] = []string{nonce} }, false},
 		{"unrelated", func(c map[string]any) { c["nonce"] = "unrelated" }, false},
 		{"original", func(c map[string]any) { c["nonce"] = nonce }, true},
 	} {

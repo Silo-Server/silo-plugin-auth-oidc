@@ -232,12 +232,11 @@ func (c *Client) checkClaims(claims map[string]any, expect Expectations) error {
 	if nbf, ok := numericDate(claims["nbf"]); ok && nbf.After(now.Add(clockSkew)) {
 		return fmt.Errorf("%w: token not valid yet", ErrInvalidToken)
 	}
-	// A refresh may omit nonce, and an empty one says no more. If it returns
-	// one, we must still be able to match it to the original request,
-	// including after earlier refreshes.
-	nonce, _ := claims["nonce"].(string)
-	if expect.CheckNonce || (expect.Subject != "" && nonce != "") {
-		if expect.Nonce == "" || subtle.ConstantTimeCompare([]byte(nonce), []byte(expect.Nonce)) != 1 {
+	// A refresh may omit nonce. Any returned nonce must match the
+	// original request, including after earlier refreshes (OIDC Core 12.2).
+	if value, present := claims["nonce"]; expect.CheckNonce || (expect.Subject != "" && present) {
+		nonce, ok := value.(string)
+		if !ok || expect.Nonce == "" || subtle.ConstantTimeCompare([]byte(nonce), []byte(expect.Nonce)) != 1 {
 			return fmt.Errorf("%w: nonce does not match", ErrOtherGrant)
 		}
 	}
