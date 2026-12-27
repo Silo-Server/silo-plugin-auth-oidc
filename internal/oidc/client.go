@@ -285,6 +285,8 @@ type Client struct {
 type KeySet struct {
 	Keys    []jose.JSONWebKey
 	Skipped []SkippedKey
+	// A non-cacheable set was fetched for this verification already.
+	noReuse bool
 }
 
 // SkippedKey names a JWKS entry the client ignored. It holds no key material.
@@ -512,7 +514,7 @@ func (c *Client) Discovery(ctx context.Context) (*Discovery, error) {
 // validating it or touching the cache.
 func (c *Client) FetchDiscovery(ctx context.Context) (*Discovery, error) {
 	var doc Discovery
-	if err := c.getJSON(ctx, DiscoveryURL(c.settings.Issuer), &doc); err != nil {
+	if _, err := c.getJSON(ctx, DiscoveryURL(c.settings.Issuer), &doc); err != nil {
 		return nil, fmt.Errorf("discovery: %w", err)
 	}
 	return &doc, nil
@@ -550,10 +552,9 @@ func ValidateDiscovery(doc *Discovery, issuer string) error {
 	return nil
 }
 
-// JWKS returns the provider's signing keys. The cached set expires with the
-// discovery document that named its URL, at most the discovery lifetime after
-// the fetch, so a key the provider stops publishing stops verifying within
-// about that time. An expired set is never used: if the refetch fails, JWKS
+// JWKS returns the provider's signing keys. The cached set expires when the
+// provider's Cache-Control says so or the discovery document that named its
+// URL expires, whichever comes first. If the refetch fails, JWKS
 // fails. With force set it refetches a fresh set too, at most once per
 // minimum refresh interval, so tokens with made-up key IDs cannot make the
 // plugin hammer the provider.
@@ -576,18 +577,26 @@ func (c *Client) JWKS(ctx context.Context, force bool) (*KeySet, error) {
 		return nil, err
 	}
 	var raw rawKeySet
-	if err := c.getJSON(ctx, doc.JWKSURI, &raw); err != nil {
+	// Count the time spent fetching the response as part of its age.
+	start := time.Now()
+	headers, err := c.getJSON(ctx, doc.JWKSURI, &raw)
+	if err != nil {
 		return nil, fmt.Errorf("jwks: %w", err)
 	}
 	set := raw.parse()
+	expires := start.Add(jwksLifetime(headers))
 	c.mu.Lock()
-	c.keys = &set
-	c.keysExpire = time.Now().Add(discoveryTTL)
-	if c.doc != doc {
-		// Discovery changed during the fetch; refetch from the new document.
-		c.keysExpire = time.Now()
-	} else if docExpire := c.docFetched.Add(discoveryTTL); docExpire.Before(c.keysExpire) {
-		c.keysExpire = docExpire
+	if docExpire := c.docFetched.Add(discoveryTTL); docExpire.Before(expires) {
+		expires = docExpire
+	}
+	if c.doc != doc || !time.Now().Before(expires) {
+		// Discard any previous set, including after a forced refresh.
+		set.noReuse = true
+		c.keys = nil
+		c.keysExpire = time.Time{}
+	} else {
+		c.keys = &set
+		c.keysExpire = expires
 	}
 	c.mu.Unlock()
 	return &set, nil
@@ -979,31 +988,31 @@ func validUserInfoSubject(sub string) bool {
 	return true
 }
 
-func (c *Client) getJSON(ctx context.Context, rawURL string, target any) error {
+func (c *Client) getJSON(ctx context.Context, rawURL string, target any) (http.Header, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrConfig, err)
+		return nil, fmt.Errorf("%w: %v", ErrConfig, err)
 	}
 	req.Header.Set("Accept", "application/json")
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrUnavailable, redactURLError(err))
+		return nil, fmt.Errorf("%w: %v", ErrUnavailable, redactURLError(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 500 {
-		return fmt.Errorf("%w: %s answered %d", ErrUnavailable, rawURL, resp.StatusCode)
+		return nil, fmt.Errorf("%w: %s answered %d", ErrUnavailable, rawURL, resp.StatusCode)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("%w: %s answered %d", ErrConfig, rawURL, resp.StatusCode)
+		return nil, fmt.Errorf("%w: %s answered %d", ErrConfig, rawURL, resp.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrUnavailable, err)
+		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
 	if err := json.Unmarshal(body, target); err != nil {
-		return fmt.Errorf("%w: %s did not return valid JSON: %v", ErrConfig, rawURL, err)
+		return nil, fmt.Errorf("%w: %s did not return valid JSON: %v", ErrConfig, rawURL, err)
 	}
-	return nil
+	return resp.Header, nil
 }
 
 func requireHTTPS(raw, name string) error {

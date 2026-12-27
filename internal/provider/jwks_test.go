@@ -7,10 +7,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	pluginv1 "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginproto/silo/plugin/v1"
 	jose "github.com/go-jose/go-jose/v4"
 
 	"github.com/Silo-Server/silo-plugin-auth-oidc/internal/oidc"
@@ -30,6 +32,25 @@ func rsa16384Entry() json.RawMessage {
 	modulus[0], modulus[len(modulus)-1] = 0x80, 1
 	n := base64.RawURLEncoding.EncodeToString(modulus)
 	return json.RawMessage(`{"kty":"RSA","kid":"rsa-16384","use":"sig","n":"` + n + `","e":"AQAB"}`)
+}
+
+func TestGoogleCheckDoesNotRedeemWithExpiredKeys(t *testing.T) {
+	idp := googleIdP(t)
+	idp.Set(func(idp *oidctest.IdP) {
+		idp.JWKSHeaders = http.Header{"Cache-Control": {"public, max-age=30"}, "Age": {"30"}}
+	})
+	p := newGoogleProvider(t, idp, baseSettings(idp))
+	account := signIn(t, p, idp, "alice").account
+	requireAccount(t, account)
+	idp.Set(func(idp *oidctest.IdP) { idp.JWKSStatus = http.StatusServiceUnavailable })
+	before := tokenCount(idp)
+	resp := checkAccount(t, p, account)
+	requireStatus(t, resp, pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNAVAILABLE)
+	if tokenCount(idp) != before || storedRefreshToken(resp.GetAccount()) != storedRefreshToken(account) {
+		t.Error("a key outage should leave the Google grant untouched")
+	}
+	idp.Set(func(idp *oidctest.IdP) { idp.JWKSStatus = 0 })
+	requireStatus(t, checkAccount(t, p, account), pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_ACTIVE)
 }
 
 func TestSignInSkipsJWKSEntriesThePluginCannotUse(t *testing.T) {

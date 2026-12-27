@@ -166,6 +166,8 @@ type IdP struct {
 	// JWKSStatus, when set, makes the JWKS endpoint answer with this status
 	// and no keys. The fetch is still counted.
 	JWKSStatus int
+	// JWKSHeaders supplies cache directives for signing key responses.
+	JWKSHeaders http.Header
 	// AuthMethod requires client_secret_basic or client_secret_post; empty
 	// accepts both.
 	AuthMethod string
@@ -445,6 +447,11 @@ func (idp *IdP) handleJWKS(w http.ResponseWriter, r *http.Request) {
 		idp.mu.Unlock()
 		w.WriteHeader(status)
 		return
+	}
+	for name, values := range idp.JWKSHeaders {
+		for _, value := range values {
+			w.Header().Add(name, value)
+		}
 	}
 	keys := make([]any, 0, len(idp.ExtraJWKS)+len(idp.keys))
 	for _, extra := range idp.ExtraJWKS {

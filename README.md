@@ -43,8 +43,11 @@ role, and manages sessions. The plugin holds no Silo account logic.
   ML-DSA tokens are several kilobytes (ML-DSA-87 signatures alone are about
   6 KB encoded); with **Sign out at the provider**, the ID token travels in
   the sign-out URL, so a proxy in front of the provider must accept long URLs.
-- Caches discovery and signing keys in memory and refetches the keys when a
-  token names an unknown key ID, at most once every 10 seconds. JWKS entries
+- Caches discovery for one hour. Signing keys expire with discovery or
+  sooner if the provider sets a shorter `Cache-Control: max-age`, accounting
+  for the response's `Age`. The plugin fetches keys again for each use with
+  `no-store` or `no-cache`. An unknown key ID can trigger an extra fetch
+  of a cached set at most once every 10 seconds. JWKS entries
   the plugin cannot parse, such as an Ed448 key or an RSA key above 8192 bits,
   are skipped rather than failing the whole set. The connection test lists
   skipped signing keys once the provider advertises an algorithm the plugin

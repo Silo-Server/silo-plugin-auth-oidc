@@ -114,7 +114,7 @@ func (c *Client) verifySignature(ctx context.Context, raw string) ([]byte, error
 	if err != nil {
 		return nil, err
 	}
-	if len(candidates) == 0 {
+	if len(candidates) == 0 && !set.noReuse {
 		// Unknown kid, or no key for the algorithm: the provider may have
 		// rotated its keys. Refetch once (rate limited) and retry.
 		set, candidates, err = c.verificationKeys(ctx, header.KeyID, string(algorithm.name), true)
