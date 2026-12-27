@@ -34,7 +34,9 @@ role, and manages sessions. The plugin holds no Silo account logic.
   offering PAR is picked up within the hour, or at once when the settings are
   saved.
 - Validates the ID token: signature, `iss`, `aud` and `azp`, `exp`, `iat`,
-  `nbf`, and `nonce`. It accepts RS256/384/512, PS256/384/512,
+  `nbf`, and `nonce`. `aud` must include the client ID and may name others,
+  such as a Zitadel project ID; `azp`, when present, must be the client ID.
+  It accepts RS256/384/512, PS256/384/512,
   ES256/384/512, EdDSA, and the post-quantum ML-DSA-44/65/87 (FIPS 204, with
   the JOSE identifiers of RFC 9964). HS256 (signed with the client secret) is
   refused unless the operator turns on **Allow HS256 ID tokens** under
@@ -214,7 +216,6 @@ certificate authority, paste the CA certificate into **Custom CA certificate**.
 | | `prompt` | Provider default | `login`, `select_account`, or `consent`. A prompt Silo sends (`login` when linking, `select_account` to switch accounts) replaces it. With Google's issuer `login` is sent as `select_account` and, with `request_offline_access` on, a configured `consent` is kept; see [Google](#google). |
 | | `provider_logout` | off | End the provider session on web sign-out. Register Silo's sign-in page as a post-logout redirect URI. |
 | | `ca_pem` | | Extra trusted CA certificates. |
-| | `trusted_audiences` | empty | Exact additional ID token audiences, one per line. The client ID is always required. Multiple audiences also require `azp` equal to this client ID. |
 | | `allow_hs256` | off | Accept HS256 ID tokens. |
 | Claim mapping | `username`, `email`, `display_name`, `groups`, `picture` | `preferred_username`, `email`, `name`, `groups`, `picture` | Claim paths; dots walk into nested objects. |
 | | `subject` | `auto` | `auto`, `standard` (iss + sub), or `entra` (tid + oid). |
@@ -222,14 +223,6 @@ certificate authority, paste the CA certificate into **Custom CA certificate**.
 
 Changing the account key setting after people have signed in disconnects their
 Silo accounts from the provider.
-
-**Upgrading a provider with multiple audiences.** If your provider includes
-another audience in its ID tokens, such as a Zitadel project ID, confirm its
-value with the provider and enter it under **Advanced** in **Trusted additional
-audiences**. Otherwise new sign-ins fail and existing grants with that audience
-cannot be re-checked or used for logout. Leave this setting empty for ordinary
-Google sign-in. A token without an unambiguous owner requires a new sign-in
-after the provider corrects its claims.
 
 ### Provider notes
 

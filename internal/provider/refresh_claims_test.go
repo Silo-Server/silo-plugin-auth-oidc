@@ -11,7 +11,6 @@ import (
 func TestRefreshKeepsOriginalClaimsAcrossRotations(t *testing.T) {
 	idp := newIdP(t)
 	cfg := baseSettings(idp)
-	cfg.connection["trusted_audiences"] = "project\nother"
 	const authTime = 1700000000
 	idp.Set(func(idp *oidctest.IdP) {
 		idp.RotateRefreshTokens = true

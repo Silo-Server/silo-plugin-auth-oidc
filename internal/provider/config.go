@@ -70,7 +70,6 @@ type Config struct {
 	TokenAuthMethod string
 	// PushedAuthorization is one of PARModes. Blank reads as PARWhenSupported.
 	PushedAuthorization  string
-	TrustedAudiences     []string
 	Scopes               []string
 	RequestGroupsScope   bool
 	RequestOfflineAccess bool
@@ -141,7 +140,6 @@ func ParseConfig(entries []*pluginv1.ConfigEntry) (Config, error) {
 	read(keyConnection, "issuer_url", &cfg.Issuer)
 	read(keyConnection, "client_id", &cfg.ClientID)
 	read(keyConnection, "client_secret", &cfg.ClientSecret)
-	readList(keyConnection, "trusted_audiences", &cfg.TrustedAudiences)
 	read(keyConnection, "token_endpoint_auth_method", &cfg.TokenAuthMethod)
 	read(keyConnection, "pushed_authorization", &cfg.PushedAuthorization)
 	var scopes string
@@ -312,7 +310,7 @@ func (c Config) isGoogle() bool {
 // ID token before sending a refresh token or a logout hint.
 func (c Config) ownsGrant(claims map[string]any) bool {
 	iss, _ := claims["iss"].(string)
-	return oidc.MatchIssuer(c.Issuer, iss, c.isGoogle()) && oidc.IssuedTo(claims, c.ClientID, c.TrustedAudiences)
+	return oidc.MatchIssuer(c.Issuer, iss, c.isGoogle()) && oidc.IssuedTo(claims, c.ClientID)
 }
 
 // grantMismatch says, for the log, why a stored grant is not used and what
@@ -342,7 +340,7 @@ func (c Config) grantMismatch(claims map[string]any) string {
 		}
 		return message + "; a sign-in at the configured issuer gets another account key and leaves this one unchecked"
 	default:
-		return "the stored refresh token does not match the configured Client ID or Trusted additional audiences;" +
+		return "the stored refresh token was issued to another client than the configured Client ID;" +
 			" the account is checked again after the setting is restored or " + again
 	}
 }
@@ -420,7 +418,6 @@ func (c Config) clientSettings() oidc.Settings {
 		Issuer:           c.Issuer,
 		ClientID:         c.ClientID,
 		ClientSecret:     c.ClientSecret,
-		TrustedAudiences: c.TrustedAudiences,
 		TokenAuthMethod:  c.TokenAuthMethod,
 		AllowHS256:       c.AllowHS256,
 		CAPEM:            c.CAPEM,
