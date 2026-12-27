@@ -64,12 +64,16 @@ var ErrUnavailable = errors.New("identity provider unavailable")
 // issuer mismatch or a missing endpoint. Retrying does not help.
 var ErrConfig = errors.New("identity provider misconfigured")
 
+// ErrIncompatibleResponse marks a token or UserInfo response that lacks
+// fields needed to check the account. It cannot establish a revocation.
+var ErrIncompatibleResponse = fmt.Errorf("%w: incompatible response", ErrConfig)
+
 // ErrInvalidToken marks an ID token or signed userinfo response that failed
 // validation.
 var ErrInvalidToken = errors.New("invalid token")
 
-// ErrOtherGrant marks a correctly signed ID token that names another issuer,
-// client, person or sign-in than the expected one, or none. It wraps
+// ErrOtherGrant marks a correctly signed ID token or UserInfo response that
+// fails to identify the expected issuer, client, person or sign-in. It wraps
 // ErrInvalidToken. An unknown signing key or an expired token may be gone by
 // the next refresh, but a provider goes on sending a token like this.
 var ErrOtherGrant = fmt.Errorf("%w for this sign-in", ErrInvalidToken)
@@ -862,19 +866,19 @@ func (c *Client) token(ctx context.Context, form url.Values) (*TokenResponse, er
 	unreadable := json.Unmarshal(body, &token) != nil
 	switch {
 	case unreadable:
-		err = fmt.Errorf("%w: invalid token response", ErrConfig)
+		err = fmt.Errorf("%w: invalid token response", ErrIncompatibleResponse)
 	case doc.UserinfoEndpoint == "":
 		// Nothing uses the access token then, and Azure AD B2C sends one only
 		// when the scopes name a resource. An answer without any token still
 		// confirms nothing.
-		if token.AccessToken == "" && token.IDToken == "" {
-			err = fmt.Errorf("%w: the token response has neither an id_token nor an access_token", ErrConfig)
+		if strings.TrimSpace(token.AccessToken) == "" && token.IDToken == "" {
+			err = fmt.Errorf("%w: the token response has neither an id_token nor an access_token", ErrIncompatibleResponse)
 		}
 	case !strings.EqualFold(token.TokenType, "Bearer"):
 		// Never send another type of token as Bearer (RFC 6749 section 7.1).
-		err = fmt.Errorf("%w: missing or unsupported token_type", ErrConfig)
+		err = fmt.Errorf("%w: missing or unsupported token_type", ErrIncompatibleResponse)
 	case !bearerToken.MatchString(token.AccessToken):
-		err = fmt.Errorf("%w: missing or invalid bearer access_token", ErrConfig)
+		err = fmt.Errorf("%w: missing or invalid bearer access_token", ErrIncompatibleResponse)
 	}
 	if err != nil {
 		if unreadable && token.RefreshToken == "" {
@@ -975,7 +979,7 @@ func (c *Client) UserInfo(ctx context.Context, accessToken, expectedSubject stri
 			return nil, err
 		}
 	} else if err := json.Unmarshal(body, &claims); err != nil {
-		return nil, fmt.Errorf("%w: userinfo response is not JSON: %v", ErrConfig, err)
+		return nil, fmt.Errorf("%w: userinfo response is not JSON: %v", ErrIncompatibleResponse, err)
 	}
 	sub, _ := claims["sub"].(string)
 	switch {
@@ -984,7 +988,7 @@ func (c *Client) UserInfo(ctx context.Context, accessToken, expectedSubject stri
 	case !validUserInfoSubject(sub):
 		// An unusable answer cannot establish that the account changed.
 		// Only an actual mismatch can trigger a host revocation.
-		return nil, fmt.Errorf("%w: userinfo has no usable sub", ErrConfig)
+		return nil, fmt.Errorf("%w: userinfo has no usable sub", ErrIncompatibleResponse)
 	default:
 		return nil, ErrSubjectMismatch
 	}

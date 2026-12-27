@@ -42,7 +42,7 @@ func TestMalformedUserinfoSubjectDoesNotRevoke(t *testing.T) {
 			})
 			requireDenial(t, signIn(t, p, idp, "bob").account, pluginv1.AuthDenial_AUTH_DENIAL_PROVIDER_UNAVAILABLE, "sub")
 			resp := checkAccount(t, p, account)
-			requireStatus(t, resp, pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNAVAILABLE)
+			requireStatus(t, resp, statusUnsupported)
 			requireRotated(t, account, resp)
 			idp.Set(func(idp *oidctest.IdP) { idp.MutateUserinfo = nil })
 			account.RefreshState = resp.GetAccount().GetRefreshState()
@@ -73,7 +73,7 @@ func TestSignedUserinfoRequiresIssuerAndAudience(t *testing.T) {
 			idp.Set(func(idp *oidctest.IdP) { idp.MutateUserinfo = tc.mutate })
 			requireDenial(t, signIn(t, p, idp, "bob").account,
 				pluginv1.AuthDenial_AUTH_DENIAL_INVALID_CREDENTIALS, "signed userinfo "+tc.claim)
-			requireStatus(t, checkAccount(t, p, account), pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNAVAILABLE)
+			requireStatus(t, checkAccount(t, p, account), statusUnsupported)
 		})
 	}
 }

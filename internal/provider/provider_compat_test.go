@@ -289,6 +289,53 @@ func TestUncacheableKeysLoadOncePerCheck(t *testing.T) {
 	}
 }
 
+// A provider can keep returning the same incompatible response after a user
+// loses access. Bound the session while the answer is unusable, and keep the
+// rotated grant so the first valid answer can still enforce the group rule.
+func TestIncompatibleRefreshBoundsSessionUntilRecovery(t *testing.T) {
+	for name, change := range map[string]func(*oidctest.IdP){
+		"missing token type": func(i *oidctest.IdP) {
+			i.MutateTokenResponse = func(r map[string]any) { delete(r, "token_type") }
+		},
+		"signed userinfo without audience": func(i *oidctest.IdP) {
+			i.SignedUserinfo = true
+			i.MutateUserinfo = func(c map[string]any) { delete(c, "aud") }
+		},
+		"changed non-ASCII subject": func(i *oidctest.IdP) {
+			i.MutateUserinfo = func(c map[string]any) { c["sub"] = "renée" }
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			idp := newIdP(t)
+			idp.Set(func(i *oidctest.IdP) {
+				i.RotateRefreshTokens, i.OmitIDTokenOnRefresh = true, true
+				i.Users["alice"].Subject = "josé"
+				i.Users["alice"].UserinfoClaims = map[string]any{"groups": []any{"silo-users"}}
+			})
+			p := newProvider(t, groupsSettings(idp))
+			account := signIn(t, p, idp, "alice").account
+			requireAccount(t, account)
+			idp.Set(func(i *oidctest.IdP) {
+				i.Users["alice"].UserinfoClaims["groups"] = []any{}
+				change(i)
+			})
+			for range 2 {
+				resp := checkAccount(t, p, account)
+				requireStatus(t, resp, statusUnsupported)
+				requireRotated(t, account, resp)
+				if resp.GetAccount().GetExternalSubject() != "" {
+					t.Fatal("unusable response confirmed an account")
+				}
+				account.RefreshState = resp.GetAccount().GetRefreshState()
+			}
+			idp.Set(func(i *oidctest.IdP) {
+				i.MutateTokenResponse, i.MutateUserinfo = nil, nil
+			})
+			recheck(t, p, account, statusNotPermitted)
+		})
+	}
+}
+
 // An answer to a refresh that has no usable access token confirms nothing. But
 // when it brings no other refresh token, the stored one is still current, so
 // the outcome is known and a revocation after it still counts as one.
@@ -311,7 +358,7 @@ func TestUnusableRefreshAnswerDoesNotHideARevocation(t *testing.T) {
 			requireAccount(t, account)
 			stored := storedRefreshToken(account)
 			idp.Set(set)
-			recheck(t, p, account, statusUnavailable)
+			recheck(t, p, account, statusUnsupported)
 			if storedRefreshToken(account) != stored {
 				t.Fatal("the stored refresh token was not kept")
 			}

@@ -32,7 +32,7 @@ func TestTokenResponseRequiresBearerCredentials(t *testing.T) {
 			_, hits := idp.Counts()
 			requireDenial(t, signIn(t, p, idp, "bob").account, pluginv1.AuthDenial_AUTH_DENIAL_PROVIDER_UNAVAILABLE, tc.reason)
 			resp := checkAccount(t, p, account)
-			requireStatus(t, resp, pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNAVAILABLE)
+			requireStatus(t, resp, statusUnsupported)
 			requireRotated(t, account, resp)
 			if _, got := idp.Counts(); got != hits {
 				t.Error("used an invalid token response for UserInfo")
@@ -59,8 +59,14 @@ func TestTokenResponseWithoutUserinfo(t *testing.T) {
 	})
 	requireDenial(t, signIn(t, p, idp, "alice").account, pluginv1.AuthDenial_AUTH_DENIAL_PROVIDER_UNAVAILABLE, "access_token")
 	resp := checkAccount(t, p, account)
-	requireStatus(t, resp, pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNAVAILABLE)
+	requireStatus(t, resp, statusUnsupported)
 	if storedRefreshToken(resp.GetAccount()) != storedRefreshToken(account) {
 		t.Error("lost the current grant on an empty response")
 	}
+	idp.Set(func(idp *oidctest.IdP) {
+		idp.EmptyRefreshAnswer = false
+		idp.OmitIDTokenOnRefresh = true
+		idp.MutateTokenResponse = func(r map[string]any) { r["access_token"] = " " }
+	})
+	requireStatus(t, checkAccount(t, p, account), statusUnsupported)
 }

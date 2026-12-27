@@ -96,6 +96,11 @@ role, and manages sessions. The plugin holds no Silo account logic.
   Without one, once a refresh token is past its lifetime, or when the
   refreshed ID token names somebody or something else, it reports that it
   cannot check, and Silo gives the sessions an absolute age limit instead.
+  The same limit applies when a refresh lacks usable credentials, UserInfo
+  lacks a usable subject, or signed UserInfo fails the issuer or audience
+  check. The plugin keeps any rotated refresh token for the next check.
+  Network outages and temporary signing key failures still follow Silo's
+  outage policy.
 - Uses Google's own method for offline access when the issuer is exactly
   `https://accounts.google.com`. Google does not list the `offline_access`
   scope and documents `access_type=offline` for refresh tokens, so the

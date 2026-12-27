@@ -477,7 +477,7 @@ func (p *Provider) CheckAccount(ctx context.Context, req *pluginv1.CheckAccountR
 			p.logger.Warn("account check: refresh failed with an unknown outcome", "error", err)
 			uncertain := stored
 			uncertain.uncertain = true
-			return p.checkWithState(pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNAVAILABLE, nil, uncertain)
+			return p.checkWithState(checkFailureStatus(err), nil, uncertain)
 		}
 		if cfg.isGoogle() && tokenErr.ReauthRequired {
 			// A Cloud session policy requires a fresh authorization. The
@@ -521,7 +521,7 @@ func (p *Provider) CheckAccount(ctx context.Context, req *pluginv1.CheckAccountR
 		// Without one the stored token is still the current one (RFC 6749
 		// section 6), so a later refusal can still count as a revocation.
 		p.logger.Warn("account check: unusable refresh response", "error", err)
-		return p.checkWithState(pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNAVAILABLE, nil, state)
+		return p.checkWithState(checkFailureStatus(err), nil, state)
 	}
 	if cfg.isGoogle() {
 		// Google may end a refresh token after six months without use and
@@ -554,13 +554,7 @@ func (p *Provider) CheckAccount(ctx context.Context, req *pluginv1.CheckAccountR
 		verified, err := client.VerifyIDToken(ctx, token.IDToken, expect)
 		if err != nil {
 			p.logger.Warn("account check: refreshed id_token rejected", "error", err)
-			if errors.Is(err, oidc.ErrOtherGrant) {
-				// As an outage this would let the sessions slide for as long
-				// as the provider sends such a token. The stored ID token
-				// stays, so the checks recover if it stops.
-				return p.checkWithState(pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNSUPPORTED, nil, state)
-			}
-			return p.checkWithState(pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNAVAILABLE, nil, state)
+			return p.checkWithState(checkFailureStatus(err), nil, state)
 		}
 		claims = verified
 		state.idToken = token.IDToken
@@ -572,7 +566,7 @@ func (p *Provider) CheckAccount(ctx context.Context, req *pluginv1.CheckAccountR
 			return p.checkWithState(pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_NOT_PERMITTED, nil, state)
 		}
 		p.logger.Warn("account check: userinfo failed", "error", err)
-		return p.checkWithState(pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNAVAILABLE, nil, state)
+		return p.checkWithState(checkFailureStatus(err), nil, state)
 	}
 	if !freshIDToken && cfg.hasGroupRules() {
 		if _, ok := lookupClaim(claims, cfg.GroupsClaim); !ok {
@@ -605,6 +599,16 @@ func (p *Provider) CheckAccount(ctx context.Context, req *pluginv1.CheckAccountR
 		return p.checkWithState(pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNSUPPORTED, nil, state)
 	}
 	return p.checkWithState(pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_ACTIVE, account, state)
+}
+
+// checkFailureStatus bounds session age when the provider's response cannot
+// be used for this grant. Treating that as an outage would let sessions slide
+// indefinitely. Network errors and transient verification failures can retry.
+func checkFailureStatus(err error) pluginv1.CheckAccountStatus {
+	if errors.Is(err, oidc.ErrIncompatibleResponse) || errors.Is(err, oidc.ErrOtherGrant) {
+		return pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNSUPPORTED
+	}
+	return pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNAVAILABLE
 }
 
 // refreshRefused maps an invalid_grant answer to the refresh grant. Providers

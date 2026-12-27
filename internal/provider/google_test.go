@@ -975,7 +975,7 @@ func TestGoogleAnswerWithoutTokensRestartsNothing(t *testing.T) {
 	})
 	idp.Set(func(idp *oidctest.IdP) { idp.EmptyRefreshAnswer = true })
 	empty := checkAccount(t, p, old)
-	requireStatus(t, empty, pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNAVAILABLE)
+	requireStatus(t, empty, pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNSUPPORTED)
 	got, want := parseRefreshFields(empty.GetAccount().GetRefreshState()), parseRefreshFields(old.GetRefreshState())
 	if !got.issuedAt.Equal(want.issuedAt) || !got.capAt.Equal(want.capAt) || got.refresh != want.refresh {
 		t.Errorf("an answer without tokens changed the state: issued %v (stored %v), cap %v (stored %v), same token %v",

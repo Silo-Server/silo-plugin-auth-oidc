@@ -75,10 +75,10 @@ func (c *Client) verifySignedUserInfo(ctx context.Context, raw string, keys *Key
 	// OIDC Core 5.3.2 requires both claims on signed responses. Google's
 	// schemeless issuer exception applies only to ID tokens.
 	if claims["iss"] != c.settings.Issuer {
-		return nil, fmt.Errorf("%w: signed userinfo iss does not match the issuer", ErrInvalidToken)
+		return nil, fmt.Errorf("%w: signed userinfo iss does not match the issuer", ErrOtherGrant)
 	}
 	if !slices.Contains(audiences(claims["aud"]), c.settings.ClientID) {
-		return nil, fmt.Errorf("%w: signed userinfo aud does not include the client ID", ErrInvalidToken)
+		return nil, fmt.Errorf("%w: signed userinfo aud does not include the client ID", ErrOtherGrant)
 	}
 	return claims, nil
 }
