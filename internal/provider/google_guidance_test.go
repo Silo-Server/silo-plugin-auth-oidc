@@ -79,10 +79,29 @@ func TestGoogleScopeAliasesAreIssuerSpecific(t *testing.T) {
 	}
 }
 
-// groups and offline_access are not Google's scopes. Each gets a note naming
-// the setting that asks for it, and neither brings the advice for scopes that
-// an External project in Testing expires.
-func TestGoogleForeignScopesAreNotExtraScopes(t *testing.T) {
+func TestGoogleConnectionTestAccountKey(t *testing.T) {
+	idp := googleIdP(t)
+	cfg := baseSettings(idp)
+	cfg.claims = map[string]any{"subject": SubjectEntra}
+	resp := runTest(t, googleProvider(idp), cfg)
+	step := lastStep(resp)
+	if resp.GetOk() || step.GetId() != stepSettings || step.GetOk() ||
+		!strings.Contains(step.GetMessage(), "Set Account key to Automatic or Issuer and subject") {
+		t.Fatalf("expected a settings failure with the Google account key choices: %+v", resp.GetSteps())
+	}
+
+	if resp := runTest(t, New(nil), cfg); !resp.GetOk() {
+		t.Errorf("Entra selection rejected at another issuer: %+v", resp.GetSteps())
+	}
+	cfg.claims["subject"] = SubjectStandard
+	if resp := runTest(t, googleProvider(idp), cfg); !resp.GetOk() {
+		t.Errorf("issuer and subject rejected at Google: %+v", resp.GetSteps())
+	}
+}
+
+// groups and offline_access fail the scopes step when actually sent. Each
+// error names the setting to change, without the advice for Testing projects.
+func TestGoogleConnectionTestRejectsForeignScopes(t *testing.T) {
 	idp := googleIdP(t)
 	for _, tt := range []struct {
 		name         string
@@ -90,7 +109,7 @@ func TestGoogleForeignScopesAreNotExtraScopes(t *testing.T) {
 		want, absent string
 	}{
 		{"the groups switch", func(c map[string]any) { c["request_groups_scope"] = true },
-			"asks for it: turn Request the groups scope off.", "remove groups from Scopes"},
+			"Google has no groups scope and is reported to refuse a sign-in that asks for it: turn Request the groups scope off.", "remove groups from Scopes"},
 		{"groups typed into Scopes", func(c map[string]any) { c["scopes"] = "openid email profile groups" },
 			"asks for it: remove groups from Scopes.", "turn Request the groups scope off"},
 		{"the switch and Scopes", func(c map[string]any) { c["request_groups_scope"], c["scopes"] = true, "openid email profile groups" },
@@ -99,16 +118,18 @@ func TestGoogleForeignScopesAreNotExtraScopes(t *testing.T) {
 		// provider does not advertise.
 		{"offline_access typed with the switch off", func(c map[string]any) {
 			c["request_offline_access"], c["scopes"] = false, "openid email profile offline_access"
-		}, "remove offline_access from Scopes; Request offline access sends access_type=offline instead.", "Not advertised"},
+		}, "Google has no offline_access scope and is reported to refuse a sign-in that asks for it:" +
+			" remove offline_access from Scopes; Request offline access sends access_type=offline instead.", "Not advertised"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := baseSettings(idp)
 			tt.edit(cfg.connection)
 			resp := runTest(t, googleProvider(idp), cfg)
-			if !resp.GetOk() {
-				t.Fatalf("connection test failed: %+v", resp.GetSteps())
+			step := stepsByID(resp)[stepScopes]
+			if resp.GetOk() || step == nil || step.GetOk() {
+				t.Fatalf("expected a failed scopes step: %+v", resp.GetSteps())
 			}
-			msg := stepsByID(resp)[stepScopes].GetMessage()
+			msg := step.GetMessage()
 			if !strings.Contains(msg, tt.want) || strings.Contains(msg, tt.absent) || strings.Contains(msg, "in Testing") {
 				t.Errorf("want %q, without %q and without the Testing advice, in %q", tt.want, tt.absent, msg)
 			}
@@ -224,21 +245,24 @@ func TestGoogleConnectionTestNamesWhoCanSignIn(t *testing.T) {
 	for _, tt := range []struct {
 		name           string
 		claims, access map[string]any
+		wantOK         bool
 		want, absent   string
 	}{
-		{"no rule", nil, nil, "anyone with a Google Account sign in, and Silo creates", "groups"},
-		{"admin groups on the default groups claim", nil, map[string]any{"admin_groups": "silo-admins"},
+		{"no rule", nil, nil, true, "anyone with a Google Account sign in, and Silo creates", "groups"},
+		{"admin groups on the default groups claim", nil, map[string]any{"admin_groups": "silo-admins"}, true,
 			"is off. Google sends no groups claim, so the Admin groups rule makes everyone a regular user.", "Allowed groups"},
-		{"admin groups on hd", map[string]any{"groups": "hd"}, map[string]any{"admin_groups": "example.com"},
+		{"admin groups on hd", map[string]any{"groups": "hd"}, map[string]any{"admin_groups": "example.com"}, true,
 			"anyone with a Google Account sign in, and Silo creates", "Admin groups"},
-		{"a rule on the default groups claim", nil, map[string]any{"allowed_groups": "silo-users", "admin_groups": "silo-admins"},
+		{"allowed groups on the default claim", nil, map[string]any{"allowed_groups": "silo-users"}, false,
+			"Allowed groups rule refuses every sign-in", "anyone with a Google Account"},
+		{"a rule on the default groups claim", nil, map[string]any{"allowed_groups": "silo-users", "admin_groups": "silo-admins"}, false,
 			" Google sends no groups claim, so the Allowed groups rule refuses every sign-in;" +
 				" to admit one organization, set Groups claim to hd and enter its domain under Allowed groups.", "Admin groups"},
-		{"a rule on hd", map[string]any{"groups": "hd"}, map[string]any{"allowed_groups": "example.com"},
+		{"a rule on hd", map[string]any{"groups": "hd"}, map[string]any{"allowed_groups": "example.com"}, true,
 			"Allowed groups admits only the Google Accounts whose hd claim matches.", "anyone with a Google Account"},
 		// With a scope beyond the identity ones, a project in Testing admits
 		// only its test users.
-		{"no rule and an extra scope", nil, nil,
+		{"no rule and an extra scope", nil, nil, true,
 			"anyone with a Google Account sign in (while the project is in Testing, only its listed test users), and Silo creates", "groups"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -246,14 +270,16 @@ func TestGoogleConnectionTestNamesWhoCanSignIn(t *testing.T) {
 			cfg.claims, cfg.access = tt.claims, tt.access
 			if strings.Contains(tt.name, "extra scope") {
 				cfg.connection["scopes"] = "openid email profile https://www.googleapis.com/auth/calendar.readonly"
-			} else if strings.Contains(stepsByID(runTest(t, googleProvider(idp), cfg))[stepScopes].GetMessage(), "test users") {
-				t.Error("the Testing limit on who can sign in is named without a scope beyond the identity ones")
 			}
 			resp := runTest(t, googleProvider(idp), cfg)
-			if !resp.GetOk() {
-				t.Fatalf("connection test failed: %+v", resp.GetSteps())
+			step := stepsByID(resp)[stepScopes]
+			if resp.GetOk() != tt.wantOK || step == nil || step.GetOk() != tt.wantOK {
+				t.Fatalf("want connection and scopes ok=%v: %+v", tt.wantOK, resp.GetSteps())
 			}
-			msg := stepsByID(resp)[stepScopes].GetMessage()
+			msg := step.GetMessage()
+			if !strings.Contains(tt.name, "extra scope") && strings.Contains(msg, "test users") {
+				t.Error("the Testing limit on who can sign in is named without a scope beyond the identity ones")
+			}
 			if !strings.Contains(msg, tt.want) || strings.Contains(msg, tt.absent) {
 				t.Errorf("want %q and not %q in %q", tt.want, tt.absent, msg)
 			}

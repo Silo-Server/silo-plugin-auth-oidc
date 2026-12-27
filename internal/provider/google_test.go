@@ -470,7 +470,11 @@ func TestGoogleConnectionTestMessage(t *testing.T) {
 	// is requested.
 	typed := baseSettings(idp)
 	typed.connection["scopes"] = "openid email profile offline_access"
-	blank := stepsByID(runTest(t, p, typed))[stepScopes].GetMessage()
+	resp := runTest(t, p, typed)
+	if !resp.GetOk() {
+		t.Fatalf("filtered offline_access must not fail the connection test: %+v", resp.GetSteps())
+	}
+	blank := stepsByID(resp)[stepScopes].GetMessage()
 	for _, want := range []string{
 		"access_type=offline", "Leave Prompt on Provider default", "set Prompt to Always ask for consent (consent)",
 		"Refresh token lifetime is not set", "set it to 180d", "account picker", "anyone with a Google Account",
@@ -500,10 +504,6 @@ func TestGoogleConnectionTestMessage(t *testing.T) {
 		edit func(connection map[string]any)
 		want string
 	}{
-		{"groups scope", func(c map[string]any) { c["request_groups_scope"] = true }, "Google has no groups scope"},
-		{"offline_access typed with the switch off", func(c map[string]any) {
-			c["request_offline_access"], c["scopes"] = false, "openid email profile offline_access"
-		}, "Google has no offline_access scope"},
 		{"lifetime above six months", func(c map[string]any) { c["refresh_token_lifetime"] = "365d" }, "longer than Google's six months"},
 		{"lifetime zero", func(c map[string]any) { c["refresh_token_lifetime"] = "0" }, "Refresh token lifetime is not set"},
 		{"consent already set", func(c map[string]any) { c["prompt"] = "consent" }, "Prompt is Always ask for consent (consent)"},

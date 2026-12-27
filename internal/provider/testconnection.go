@@ -44,7 +44,11 @@ func (p *Provider) TestConnection(ctx context.Context, req *pluginv1.AuthTestCon
 		run.fail(stepSettings, "Settings are valid", err.Error())
 		return run.response(), nil
 	}
-	if problems := cfg.Problems(); len(problems) > 0 {
+	problems := cfg.Problems()
+	if cfg.isGoogle() && cfg.SubjectMode == SubjectEntra {
+		problems = append(problems, "Google ID tokens have no Entra tenant or object ID. Set Account key to Automatic or Issuer and subject.")
+	}
+	if len(problems) > 0 {
 		run.fail(stepSettings, "Settings are valid", strings.Join(problems, " "))
 		return run.response(), nil
 	}
@@ -201,6 +205,9 @@ func (p *Provider) TestConnection(ctx context.Context, req *pluginv1.AuthTestCon
 	if len(missing) > 0 {
 		scopeMessage += fmt.Sprintf(" Not advertised by the provider: %s. Some providers refuse the sign-in for unknown scopes.", strings.Join(missing, ", "))
 	}
+	// Unadvertised scopes are advisory. Fail only for Google settings
+	// known to prevent sign-in, checking the scopes actually sent.
+	signInBlocked := false
 	if cfg.isGoogle() {
 		switch {
 		case len(cfg.AllowedGroups) == 0:
@@ -213,12 +220,14 @@ func (p *Provider) TestConnection(ctx context.Context, req *pluginv1.AuthTestCon
 				scopeMessage += " Google sends no groups claim, so the Admin groups rule makes everyone a regular user."
 			}
 		case cfg.GroupsClaim == defaultGroupsClaim:
+			signInBlocked = true
 			scopeMessage += " Google sends no groups claim, so the Allowed groups rule refuses every sign-in;" +
 				" to admit one organization, set Groups claim to hd and enter its domain under Allowed groups."
 		default:
 			scopeMessage += " Allowed groups admits only the Google Accounts whose " + cfg.GroupsClaim + " claim matches."
 		}
 		if slices.Contains(requested, "groups") {
+			signInBlocked = true
 			var remedies []string
 			if cfg.RequestGroupsScope {
 				remedies = append(remedies, "turn Request the groups scope off")
@@ -230,6 +239,7 @@ func (p *Provider) TestConnection(ctx context.Context, req *pluginv1.AuthTestCon
 				strings.Join(remedies, " and ") + "."
 		}
 		if slices.Contains(requested, "offline_access") {
+			signInBlocked = true
 			scopeMessage += " Google has no offline_access scope and is reported to refuse a sign-in that asks for it:" +
 				" remove offline_access from Scopes; Request offline access sends access_type=offline instead."
 		}
@@ -299,7 +309,11 @@ func (p *Provider) TestConnection(ctx context.Context, req *pluginv1.AuthTestCon
 		scopeMessage += " Request offline access is off, so new sign-ins do not store refresh tokens." +
 			" Silo still re-checks accounts with a stored refresh token until the person's next sign-in, and sessions without a usable token get an absolute age limit."
 	}
-	run.pass(stepScopes, "Scopes", scopeMessage)
+	if signInBlocked {
+		run.fail(stepScopes, "Scopes", scopeMessage)
+	} else {
+		run.pass(stepScopes, "Scopes", scopeMessage)
+	}
 
 	if cfg.ProviderLogout {
 		if doc.EndSessionEndpoint == "" {

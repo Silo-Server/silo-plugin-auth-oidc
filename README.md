@@ -255,9 +255,11 @@ the Google Account is created, and for an address that is neither
 [does not vouch](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token)
 for who holds the mailbox today.
 
-**Setup.** Leave **Request the groups scope** off: Google has no `groups`
-scope and is reported to refuse a sign-in that asks for it. Google offers no
-PAR and no logout endpoint. Give Silo a Google Cloud project of its own, not
+**Setup.** Leave **Request the groups scope** off. Test Connection fails if
+Silo would request `groups` or `offline_access`, if **Allowed groups** requires
+the default `groups` claim, or if **Account key** is set to Entra. For Google
+use Automatic or Issuer and subject. Google offers no PAR and no logout
+endpoint. Give Silo a Google Cloud project of its own, not
 only a client ID of its own: Google keeps consent per project, and revoking
 any app's access in a project ends the refresh tokens of every client in it,
 which the plugin reads as a revocation.
