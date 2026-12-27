@@ -425,14 +425,14 @@ func (p *Provider) CheckAccount(ctx context.Context, req *pluginv1.CheckAccountR
 	}
 
 	cfg, client, err := p.current()
-	if err != nil {
+	if err != nil && !cfg.grantOwnerChanged(idClaims, stored.clientID) {
 		p.logger.Warn("account check skipped: configuration incomplete", "error", err)
 		return p.checkNotRedeemed(cfg, idClaims, stored)
 	}
-	// A different issuer or client cannot redeem this grant. Decide before
-	// discovery so an outage at the new provider cannot keep old sessions
-	// sliding. A nil state keeps a rotating provider's outcome unknown.
-	if sub == "" || !cfg.ownsGrant(idClaims, stored.clientID) {
+	// A known issuer or client change still bounds session age when another
+	// setting failed validation. A nil state keeps a rotating provider's
+	// outcome unknown.
+	if err != nil || sub == "" || !cfg.ownsGrant(idClaims, stored.clientID) {
 		p.logger.Warn("account check skipped: " + cfg.grantMismatch(idClaims, stored.clientID))
 		if cfg.issuedByGoogle(idClaims) {
 			return p.checkWithState(pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNSUPPORTED, nil, stored)

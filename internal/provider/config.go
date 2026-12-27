@@ -312,6 +312,14 @@ func (c Config) ownsGrant(claims map[string]any, storedClientID string) bool {
 	return storedClientID == c.ClientID && oidc.MatchIssuer(c.Issuer, iss, c.isGoogle()) && oidc.IssuedTo(claims, c.ClientID)
 }
 
+// grantOwnerChanged can establish a mismatch even with incomplete settings.
+// A missing identifier alone is insufficient evidence of a change.
+func (c Config) grantOwnerChanged(claims map[string]any, storedClientID string) bool {
+	iss, _ := claims["iss"].(string)
+	return (c.Issuer != "" && iss != "" && !oidc.MatchIssuer(c.Issuer, iss, c.isGoogle())) ||
+		(c.ClientID != "" && storedClientID != "" && c.ClientID != storedClientID)
+}
+
 // grantMismatch says, for the log, why a stored grant is not used and what
 // brings the re-check back. It names settings, never a value from the token.
 func (c Config) grantMismatch(claims map[string]any, storedClientID string) string {
@@ -331,7 +339,7 @@ func (c Config) grantMismatch(claims map[string]any, storedClientID string) stri
 	case iss == "" || sub == "":
 		return "the stored ID token is missing or unreadable, so the issuer and client of the stored refresh token are unknown;" +
 			" the account is checked again after " + again
-	case !oidc.MatchIssuer(c.Issuer, iss, c.isGoogle()):
+	case c.Issuer != "" && !oidc.MatchIssuer(c.Issuer, iss, c.isGoogle()):
 		return "the stored refresh token comes from another issuer than the configured Issuer URL;" +
 			" the account is checked again after the setting is restored. A sign-in with a different account key leaves this account unchecked"
 	case storedClientID == "":

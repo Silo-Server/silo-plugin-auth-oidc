@@ -67,6 +67,48 @@ func TestGoogleCheckAfterIssuerChangeWithUnavailableKeys(t *testing.T) {
 	}
 }
 
+// A known issuer or client change still bounds session age when another
+// setting prevents the plugin from building a client. Incomplete settings
+// alone leave the grant available for retry.
+func TestGoogleGrantMismatchWithInvalidSettings(t *testing.T) {
+	idp := googleIdP(t)
+	account := signIn(t, newGoogleProvider(t, idp, baseSettings(idp)), idp, "alice").account
+	requireAccount(t, account)
+	if storedRefreshToken(account) == "" {
+		t.Fatal("the sign-in kept no refresh token")
+	}
+	for _, tc := range []struct {
+		name, issuer, clientID string
+		shortSecret            bool
+		want                   pluginv1.CheckAccountStatus
+	}{
+		{"changed client and invalid HS256 secret", idp.Issuer, "new-client", true, statusUnsupported},
+		{"issuer missing its scheme", strings.TrimPrefix(idp.Issuer, "https://"), idp.ClientID, false, statusUnsupported},
+		{"changed client with no issuer", "", "new-client", false, statusUnsupported},
+		{"changed issuer with no client", "https://other.example", "", false, statusUnsupported},
+		{"matching grant and invalid HS256 secret", idp.Issuer, idp.ClientID, true, statusUnavailable},
+		{"missing issuer", "", idp.ClientID, false, statusUnavailable},
+		{"missing client", idp.Issuer, "", false, statusUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := baseSettings(idp)
+			cfg.connection["issuer_url"], cfg.connection["client_id"] = tc.issuer, tc.clientID
+			if tc.shortSecret {
+				cfg.connection["allow_hs256"], cfg.connection["client_secret"] = true, "short"
+			}
+			idp.Set(func(i *oidctest.IdP) {
+				i.DiscoveryHits, i.JWKSFetches, i.UserinfoHits, i.Tokens = 0, 0, 0, nil
+			})
+			resp := checkAccount(t, newGoogleProvider(t, idp, cfg), account)
+			requireNoCheckRequests(t, idp)
+			requireStatus(t, resp, tc.want)
+			if !proto.Equal(resp.GetAccount().GetRefreshState(), account.GetRefreshState()) {
+				t.Error("the Google refresh state was not returned unchanged")
+			}
+		})
+	}
+}
+
 func TestGoogleCheckRequiresOriginalClient(t *testing.T) {
 	google := googleIdP(t)
 	const other = "second-audience"
