@@ -24,6 +24,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	jose "github.com/go-jose/go-jose/v4"
 )
@@ -63,13 +64,19 @@ var ErrUnavailable = errors.New("identity provider unavailable")
 // issuer mismatch or a missing endpoint. Retrying does not help.
 var ErrConfig = errors.New("identity provider misconfigured")
 
+// ErrIncompatibleResponse marks a token response that lacks
+// fields needed to check the account. It cannot establish a revocation.
+var ErrIncompatibleResponse = fmt.Errorf("%w: incompatible response", ErrConfig)
+
 // ErrInvalidToken marks an ID token or signed userinfo response that failed
 // validation.
 var ErrInvalidToken = errors.New("invalid token")
 
-// ErrSubjectMismatch marks a userinfo answer for another subject than the ID
-// token. It wraps ErrInvalidToken; unlike the other validation failures it
-// says the provider vouched for a different person, not that a check failed.
+// ErrOtherGrant marks a correctly signed ID token that fails to identify
+// the expected issuer, client, person or sign-in. It wraps ErrInvalidToken.
+var ErrOtherGrant = fmt.Errorf("%w for this sign-in", ErrInvalidToken)
+
+// ErrSubjectMismatch means UserInfo did not supply the ID token's subject.
 var ErrSubjectMismatch = fmt.Errorf("%w: userinfo sub does not match the ID token sub", ErrInvalidToken)
 
 // Endpoint names used in errors.
@@ -83,25 +90,23 @@ const (
 const maxRequestURIBytes = 2048
 
 // OAuthError is an OAuth 2.0 error response from the token endpoint or the
-// pushed authorization request endpoint. Description is set only for the
-// token endpoint: a PAR endpoint may echo request values in it.
+// pushed authorization request endpoint. Code is limited to known OAuth error
+// codes (or unknown_error), and error descriptions are discarded, because a
+// provider may echo request values in either.
 type OAuthError struct {
-	Endpoint    string
-	Status      int
-	Code        string
-	Description string
+	Endpoint string
+	Status   int
+	Code     string
+	// ReauthRequired identifies Google's session policy response. It is
+	// meaningful only for a Google refresh grant.
+	ReauthRequired bool
 }
 
 func (e *OAuthError) Error() string {
-	if e.Description != "" {
-		return fmt.Sprintf("%s answered %d %s: %s", e.Endpoint, e.Status, e.Code, e.Description)
-	}
 	return fmt.Sprintf("%s answered %d %s", e.Endpoint, e.Status, e.Code)
 }
 
-// AnswerError is an answer from the pushed authorization request endpoint
-// that is neither a usable request_uri nor an OAuth error: a redirect, a
-// non-JSON 4xx, or a 2xx without a usable request_uri. It wraps ErrConfig.
+// AnswerError describes a redirect or an unusable PAR response. It wraps ErrConfig.
 // Reason is fixed text; it never quotes the answer.
 type AnswerError struct {
 	Endpoint string
@@ -115,9 +120,10 @@ func (e *AnswerError) Error() string {
 
 func (e *AnswerError) Unwrap() error { return ErrConfig }
 
-// knownOAuthErrors are the error codes a PAR answer may carry, from RFC 6749,
-// RFC 9126, RFC 9101, and OpenID Connect Core. Any other value is reported as
-// unknown_error, so the plugin never repeats text the provider made up.
+// knownOAuthErrors are the standard OAuth and OIDC error codes (from RFC 6749,
+// RFC 9126, RFC 9101, and OpenID Connect Core) safe to report in logs, denials,
+// and connection tests. Unknown codes, like error descriptions, may echo
+// request values.
 var knownOAuthErrors = []string{
 	"invalid_request", "invalid_client", "invalid_grant", "unauthorized_client",
 	"unsupported_grant_type", "invalid_scope", "access_denied", "unsupported_response_type",
@@ -126,6 +132,9 @@ var knownOAuthErrors = []string{
 	"interaction_required", "login_required", "account_selection_required", "consent_required",
 	"invalid_authorization_details", "invalid_dpop_proof", "use_dpop_nonce",
 }
+
+// googleTokenErrors are fixed account restriction codes from Google's token endpoint.
+var googleTokenErrors = []string{"admin_policy_enforced", "org_internal"}
 
 // Settings configure a Client. Issuer is compared byte for byte with the
 // discovery document and the iss claim; it is never normalized.
@@ -138,6 +147,9 @@ type Settings struct {
 	AllowHS256 bool
 	// CAPEM adds PEM certificates to the system roots for every request.
 	CAPEM string
+	// Google enables Google's ID token issuer alias and token endpoint rules.
+	// Only the exact Google issuer sets it.
+	Google bool
 }
 
 // Discovery is the subset of the OpenID Provider metadata the client uses.
@@ -173,6 +185,11 @@ type TokenResponse struct {
 	// extension. Zero means unknown; Keycloak sends 0 for offline tokens that
 	// do not expire.
 	RefreshExpiresIn lenientSeconds `json:"refresh_expires_in"`
+	// RefreshTokenExpiresIn is Google's refresh token lifetime in seconds,
+	// sent when the token has a fixed end, as with time-based access or a
+	// project in Testing status. Zero means unknown. RefreshExpiry does not
+	// read it: the provider package reads it only for Google's issuer.
+	RefreshTokenExpiresIn lenientSeconds `json:"refresh_token_expires_in"`
 }
 
 // GrantsScope reports whether the response grants scope. A response without
@@ -261,6 +278,8 @@ type Client struct {
 type KeySet struct {
 	Keys    []jose.JSONWebKey
 	Skipped []SkippedKey
+	// A non-cacheable set was fetched for this verification already.
+	noReuse bool
 }
 
 // SkippedKey names a JWKS entry the client ignored. It holds no key material.
@@ -488,7 +507,7 @@ func (c *Client) Discovery(ctx context.Context) (*Discovery, error) {
 // validating it or touching the cache.
 func (c *Client) FetchDiscovery(ctx context.Context) (*Discovery, error) {
 	var doc Discovery
-	if err := c.getJSON(ctx, DiscoveryURL(c.settings.Issuer), &doc); err != nil {
+	if _, err := c.getJSON(ctx, DiscoveryURL(c.settings.Issuer), &doc); err != nil {
 		return nil, fmt.Errorf("discovery: %w", err)
 	}
 	return &doc, nil
@@ -526,10 +545,9 @@ func ValidateDiscovery(doc *Discovery, issuer string) error {
 	return nil
 }
 
-// JWKS returns the provider's signing keys. The cached set expires with the
-// discovery document that named its URL, at most the discovery lifetime after
-// the fetch, so a key the provider stops publishing stops verifying within
-// about that time. An expired set is never used: if the refetch fails, JWKS
+// JWKS returns the provider's signing keys. The cached set expires when the
+// provider's Cache-Control says so or the discovery document that named its
+// URL expires, whichever comes first. If the refetch fails, JWKS
 // fails. With force set it refetches a fresh set too, at most once per
 // minimum refresh interval, so tokens with made-up key IDs cannot make the
 // plugin hammer the provider.
@@ -552,33 +570,52 @@ func (c *Client) JWKS(ctx context.Context, force bool) (*KeySet, error) {
 		return nil, err
 	}
 	var raw rawKeySet
-	if err := c.getJSON(ctx, doc.JWKSURI, &raw); err != nil {
+	// Count the time spent fetching the response as part of its age.
+	start := time.Now()
+	headers, err := c.getJSON(ctx, doc.JWKSURI, &raw)
+	if err != nil {
 		return nil, fmt.Errorf("jwks: %w", err)
 	}
 	set := raw.parse()
+	expires := start.Add(jwksLifetime(headers))
 	c.mu.Lock()
-	c.keys = &set
-	c.keysExpire = time.Now().Add(discoveryTTL)
-	if c.doc != doc {
-		// Discovery changed during the fetch; refetch from the new document.
-		c.keysExpire = time.Now()
-	} else if docExpire := c.docFetched.Add(discoveryTTL); docExpire.Before(c.keysExpire) {
-		c.keysExpire = docExpire
+	if docExpire := c.docFetched.Add(discoveryTTL); docExpire.Before(expires) {
+		expires = docExpire
+	}
+	if c.doc != doc || !time.Now().Before(expires) {
+		// Discard any previous set, including after a forced refresh.
+		set.noReuse = true
+		c.keys = nil
+		c.keysExpire = time.Time{}
+	} else {
+		c.keys = &set
+		c.keysExpire = expires
 	}
 	c.mu.Unlock()
 	return &set, nil
 }
 
-// Prepare loads discovery and the signing keys into the cache, so the calls
-// that follow do not wait on them. A caller with a deadline runs it before
-// deciding whether enough time is left for a grant it cannot take back.
-func (c *Client) Prepare(ctx context.Context) error {
-	if _, err := c.Discovery(ctx); err != nil {
-		return err
+// Prepare loads discovery and any expected public keys before the caller
+// decides whether enough time is left to redeem a refresh token. It returns
+// keys for this check even when the provider forbids caching them.
+func (c *Client) Prepare(ctx context.Context) (*KeySet, error) {
+	doc, err := c.Discovery(ctx)
+	if err != nil {
+		return nil, err
 	}
-	_, err := c.JWKS(ctx, false)
-	return err
+	// An outage at the JWKS endpoint must not hide a revocation when only
+	// HS256 is advertised and enabled. A token that actually uses a public
+	// key still triggers a JWKS fetch during signature verification.
+	algs := doc.IDTokenSigningAlgValuesSupported
+	if len(algs) == 1 && SignedWithClientSecret(algs[0]) && c.AcceptsAlgorithm(algs[0]) {
+		return nil, nil
+	}
+	return c.JWKS(ctx, false)
 }
+
+// GoogleIssuer is Google's issuer, exactly as its discovery document gives
+// it.
+const GoogleIssuer = "https://accounts.google.com"
 
 // AuthRequest holds the parameters of one authorization request.
 type AuthRequest struct {
@@ -589,6 +626,9 @@ type AuthRequest struct {
 	Scopes        []string
 	Prompt        string
 	LoginHint     string
+	// AccessType is Google's access_type parameter; offline asks Google for
+	// a refresh token. Empty sends none.
+	AccessType string
 }
 
 // values returns the authorization request parameters. The browser URL and
@@ -610,6 +650,9 @@ func (r AuthRequest) values(clientID string) url.Values {
 	if r.LoginHint != "" {
 		values.Set("login_hint", r.LoginHint)
 	}
+	if r.AccessType != "" {
+		values.Set("access_type", r.AccessType)
+	}
 	return values
 }
 
@@ -627,8 +670,8 @@ func (c *Client) AuthCodeURL(doc *Discovery, request AuthRequest) (string, error
 // another URL.
 //
 // Network errors, timeouts, 5xx and 429 answers wrap ErrUnavailable. A JSON
-// OAuth error is an *OAuthError without a description. Any other answer is
-// an *AnswerError. Neither repeats text from the answer.
+// OAuth error is an *OAuthError. Any other answer is an *AnswerError. Neither
+// repeats text from the answer.
 func (c *Client) PushAuthorization(ctx context.Context, doc *Discovery, request AuthRequest) (string, error) {
 	parEndpoint := string(doc.PushedAuthorizationRequestEndpoint)
 	if parEndpoint == "" {
@@ -640,7 +683,7 @@ func (c *Client) PushAuthorization(ctx context.Context, doc *Discovery, request 
 	if _, err := url.Parse(doc.AuthorizationEndpoint); err != nil {
 		return "", fmt.Errorf("%w: authorization endpoint: %v", ErrConfig, err)
 	}
-	status, body, err := c.postForm(ctx, parEndpoint, EndpointPAR, request.values(c.settings.ClientID), false)
+	status, body, err := c.postForm(ctx, parEndpoint, EndpointPAR, request.values(c.settings.ClientID))
 	if err != nil {
 		return "", err
 	}
@@ -705,7 +748,9 @@ func (c *Client) Exchange(ctx context.Context, code, redirectURI, verifier strin
 	return c.token(ctx, form)
 }
 
-// Refresh redeems a refresh token.
+// Refresh redeems a refresh token. A response returned with an error comes from
+// an answer that could be read but not used. It holds only the replacement
+// refresh token, or none when the provider did not replace the presented one.
 func (c *Client) Refresh(ctx context.Context, refreshToken string) (*TokenResponse, error) {
 	form := url.Values{}
 	form.Set("grant_type", "refresh_token")
@@ -733,8 +778,8 @@ const (
 // invalid_client error or an HTTP 401 (Keycloak answers 401
 // unauthorized_client). When its answer is inconclusive, an
 // authorization_code grant with a made-up code may still confirm the
-// credentials. The returned detail names the error codes seen. An error
-// means the token endpoint could not be reached.
+// credentials. The returned detail names the error codes seen. Both probes
+// report transport errors and unusable responses, including redirects.
 func (c *Client) ProbeClientAuth(ctx context.Context, redirectURI string) (ProbeResult, string, error) {
 	refresh := url.Values{}
 	refresh.Set("grant_type", "refresh_token")
@@ -762,13 +807,19 @@ func (c *Client) ProbeClientAuth(ctx context.Context, redirectURI string) (Probe
 	switch {
 	case err == nil:
 		return ProbeAccepted, first, nil
-	case errors.As(err, &tokenErr) && tokenErr.Code == "invalid_grant":
+	case !errors.As(err, &tokenErr):
+		return ProbeInconclusive, first, err
+	case tokenErr.Code == "invalid_grant":
 		return ProbeAccepted, first + ", " + tokenErr.Code, nil
-	case errors.As(err, &tokenErr):
-		return ProbeInconclusive, first + ", " + tokenErr.Code, nil
 	default:
-		return ProbeInconclusive, first, nil
+		return ProbeInconclusive, first + ", " + tokenErr.Code, nil
 	}
+}
+
+// Access tokens are opaque. Reject whitespace and control characters before
+// putting a credential in an HTTP header or extending Google's refresh lifetime.
+func invalidTokenChar(r rune) bool {
+	return unicode.IsSpace(r) || unicode.IsControl(r)
 }
 
 func (c *Client) token(ctx context.Context, form url.Values) (*TokenResponse, error) {
@@ -776,42 +827,74 @@ func (c *Client) token(ctx context.Context, form url.Values) (*TokenResponse, er
 	if err != nil {
 		return nil, err
 	}
-	statusCode, body, err := c.postForm(ctx, doc.TokenEndpoint, EndpointToken, form, true)
+	statusCode, body, err := c.postForm(ctx, doc.TokenEndpoint, EndpointToken, form)
 	if err != nil {
 		return nil, err
 	}
 	if statusCode >= 500 {
 		return nil, fmt.Errorf("%w: token endpoint answered %d", ErrUnavailable, statusCode)
 	}
+	if statusCode >= 300 && statusCode < 400 {
+		return nil, &AnswerError{Endpoint: EndpointToken, Status: statusCode, Reason: "with a redirect, which Silo does not follow"}
+	}
 	if statusCode != http.StatusOK {
 		var oauthErr struct {
-			Error            string `json:"error"`
-			ErrorDescription string `json:"error_description"`
+			Error   string        `json:"error"`
+			Subtype lenientString `json:"error_subtype"`
 		}
 		_ = json.Unmarshal(body, &oauthErr)
 		code := oauthErr.Error
 		if code == "" && statusCode == http.StatusUnauthorized {
 			code = "invalid_client"
 		}
-		if code == "" {
+		googleRestriction := c.settings.Google && slices.Contains(googleTokenErrors, code)
+		if !slices.Contains(knownOAuthErrors, code) && !googleRestriction {
 			code = "unknown_error"
 		}
-		return nil, &OAuthError{Endpoint: EndpointToken, Status: statusCode, Code: code, Description: truncate(oauthErr.ErrorDescription, 200)}
+		return nil, &OAuthError{
+			Endpoint: EndpointToken, Status: statusCode, Code: code,
+			ReauthRequired: code == "invalid_grant" && (oauthErr.Subtype == "invalid_rapt" || oauthErr.Subtype == "rapt_required"),
+		}
 	}
 	var token TokenResponse
-	if err := json.Unmarshal(body, &token); err != nil {
-		return nil, fmt.Errorf("%w: token response is not JSON: %v", ErrConfig, err)
+	unreadable := json.Unmarshal(body, &token) != nil
+	needsBearer := c.settings.Google || doc.UserinfoEndpoint != ""
+	switch {
+	case unreadable:
+		err = fmt.Errorf("%w: invalid token response", ErrIncompatibleResponse)
+	case needsBearer && !strings.EqualFold(token.TokenType, "Bearer"):
+		err = fmt.Errorf("%w: missing or unsupported token_type", ErrIncompatibleResponse)
+	case needsBearer && (token.AccessToken == "" || strings.ContainsFunc(token.AccessToken, invalidTokenChar)):
+		err = fmt.Errorf("%w: missing or invalid bearer access_token", ErrIncompatibleResponse)
+	case strings.TrimSpace(token.AccessToken) == "" && token.IDToken == "":
+		err = fmt.Errorf("%w: the token response has neither an id_token nor an access_token", ErrIncompatibleResponse)
+	}
+	if err != nil {
+		if unreadable && token.RefreshToken == "" {
+			return nil, err
+		}
+		// The presented refresh token may be spent. Preserve a replacement
+		// and its expiry hints without exposing unusable credentials.
+		return &TokenResponse{RefreshToken: token.RefreshToken, RefreshExpiresIn: token.RefreshExpiresIn,
+			RefreshTokenExpiresIn: token.RefreshTokenExpiresIn}, err
 	}
 	return &token, nil
+}
+
+// doWithCredentials sends a request only to the discovered endpoint. Even
+// HTTPS redirects can forward a bearer token or replay a POST's entire body.
+func (c *Client) doWithCredentials(req *http.Request) (*http.Response, error) {
+	client := *c.http
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return client.Do(req)
 }
 
 // postForm authenticates as the client and posts form to endpoint, the same
 // way for the token and PAR endpoints: client_secret_basic, client_secret_post,
 // or client_id alone without a secret. It returns the status and the body;
 // only a failure to reach the endpoint or read the answer is an error, and it
-// wraps ErrUnavailable. Without followRedirects a redirect is returned as the
-// answer. name is the endpoint's name in errors.
-func (c *Client) postForm(ctx context.Context, endpoint, name string, form url.Values, followRedirects bool) (int, []byte, error) {
+// wraps ErrUnavailable. Redirects are returned as the answer.
+func (c *Client) postForm(ctx context.Context, endpoint, name string, form url.Values) (int, []byte, error) {
 	headers := http.Header{}
 	switch c.settings.TokenAuthMethod {
 	case AuthMethodPost:
@@ -835,13 +918,7 @@ func (c *Client) postForm(ctx context.Context, endpoint, name string, form url.V
 	req.Header = headers
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
-	httpClient := c.http
-	if !followRedirects {
-		noRedirects := *c.http
-		noRedirects.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-		httpClient = &noRedirects
-	}
-	resp, err := httpClient.Do(req)
+	resp, err := c.doWithCredentials(req)
 	if err != nil {
 		return 0, nil, fmt.Errorf("%w: %s request: %v", ErrUnavailable, name, redactURLError(err))
 	}
@@ -855,8 +932,9 @@ func (c *Client) postForm(ctx context.Context, endpoint, name string, form url.V
 
 // UserInfo fetches the userinfo claims with an access token. It accepts plain
 // JSON and signed (application/jwt) answers, and requires sub to equal
-// expectedSubject; a different sub is ErrSubjectMismatch.
-func (c *Client) UserInfo(ctx context.Context, accessToken, expectedSubject string) (map[string]any, error) {
+// expectedSubject; a different sub is ErrSubjectMismatch. A signed answer is
+// verified as in VerifyIDToken, with keys as Expectations.Keys.
+func (c *Client) UserInfo(ctx context.Context, accessToken, expectedSubject string, keys *KeySet) (map[string]any, error) {
 	doc, err := c.Discovery(ctx)
 	if err != nil {
 		return nil, err
@@ -870,7 +948,7 @@ func (c *Client) UserInfo(ctx context.Context, accessToken, expectedSubject stri
 	}
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 	req.Header.Set("Accept", "application/json, application/jwt")
-	resp, err := c.http.Do(req)
+	resp, err := c.doWithCredentials(req)
 	if err != nil {
 		return nil, fmt.Errorf("%w: userinfo request: %v", ErrUnavailable, redactURLError(err))
 	}
@@ -885,7 +963,7 @@ func (c *Client) UserInfo(ctx context.Context, accessToken, expectedSubject stri
 	var claims map[string]any
 	mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	if mediaType == "application/jwt" {
-		claims, err = c.verifySignedUserInfo(ctx, strings.TrimSpace(string(body)))
+		claims, err = c.verifySignedUserInfo(ctx, strings.TrimSpace(string(body)), keys)
 		if err != nil {
 			return nil, err
 		}
@@ -899,31 +977,31 @@ func (c *Client) UserInfo(ctx context.Context, accessToken, expectedSubject stri
 	return claims, nil
 }
 
-func (c *Client) getJSON(ctx context.Context, rawURL string, target any) error {
+func (c *Client) getJSON(ctx context.Context, rawURL string, target any) (http.Header, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrConfig, err)
+		return nil, fmt.Errorf("%w: %v", ErrConfig, err)
 	}
 	req.Header.Set("Accept", "application/json")
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrUnavailable, redactURLError(err))
+		return nil, fmt.Errorf("%w: %v", ErrUnavailable, redactURLError(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 500 {
-		return fmt.Errorf("%w: %s answered %d", ErrUnavailable, rawURL, resp.StatusCode)
+		return nil, fmt.Errorf("%w: %s answered %d", ErrUnavailable, rawURL, resp.StatusCode)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("%w: %s answered %d", ErrConfig, rawURL, resp.StatusCode)
+		return nil, fmt.Errorf("%w: %s answered %d", ErrConfig, rawURL, resp.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrUnavailable, err)
+		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
 	if err := json.Unmarshal(body, target); err != nil {
-		return fmt.Errorf("%w: %s did not return valid JSON: %v", ErrConfig, rawURL, err)
+		return nil, fmt.Errorf("%w: %s did not return valid JSON: %v", ErrConfig, rawURL, err)
 	}
-	return nil
+	return resp.Header, nil
 }
 
 func requireHTTPS(raw, name string) error {
@@ -943,11 +1021,4 @@ func redactURLError(err error) error {
 		return urlErr.Err
 	}
 	return err
-}
-
-func truncate(value string, limit int) string {
-	if len(value) <= limit {
-		return value
-	}
-	return value[:limit] + "..."
 }

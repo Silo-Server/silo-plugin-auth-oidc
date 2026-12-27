@@ -89,6 +89,7 @@ func TestTokenResponseScopeAndExpiry(t *testing.T) {
 		{"refresh_expires_in", `{"refresh_token":"rt","refresh_expires_in":1800}`, true, now.Add(30 * time.Minute)},
 		{"refresh_expires_in as a string", `{"refresh_token":"rt","refresh_expires_in":"60"}`, true, now.Add(time.Minute)},
 		{"Keycloak offline token: 0 means no expiry", `{"refresh_token":"rt","refresh_expires_in":0}`, true, time.Time{}},
+		{"Google's refresh_token_expires_in is left to the caller", `{"refresh_token":"rt","scope":"openid","refresh_token_expires_in":86400}`, false, time.Time{}},
 		{"JWT refresh token exp", `{"refresh_token":"` + jwt(`{"exp":1800000600}`) + `"}`, true, time.Unix(1_800_000_600, 0)},
 		{"JWT refresh token without exp", `{"refresh_token":"` + jwt(`{"typ":"Offline"}`) + `"}`, true, time.Time{}},
 		{"no refresh token", `{"refresh_expires_in":1800}`, true, time.Time{}},
@@ -205,5 +206,45 @@ func TestPushAuthorizationRequiresHTTPSEndpoint(t *testing.T) {
 		if _, err := client.PushAuthorization(t.Context(), doc, AuthRequest{}); !errors.Is(err, ErrConfig) {
 			t.Errorf("endpoint %q: err = %v, want ErrConfig before any request", endpoint, err)
 		}
+	}
+}
+
+func TestMatchIssuer(t *testing.T) {
+	tests := []struct {
+		name, configured, iss string
+		schemeless, want      bool
+	}{
+		{"exact", GoogleIssuer, GoogleIssuer, false, true},
+		{"Google's schemeless form", GoogleIssuer, "accounts.google.com", true, true},
+		{"schemeless form without the setting", GoogleIssuer, "accounts.google.com", false, false},
+		{"another host", GoogleIssuer, "evil.example", true, false},
+		{"a suffix of the host", GoogleIssuer, "google.com", true, false},
+		{"a shorter suffix of the host", GoogleIssuer, "s.google.com", true, false},
+		{"a longer host", GoogleIssuer, "evil.accounts.google.com", true, false},
+		{"trailing slash", GoogleIssuer, "accounts.google.com/", true, false},
+		{"http scheme", GoogleIssuer, "http://accounts.google.com", true, false},
+		{"empty iss", GoogleIssuer, "", true, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := MatchIssuer(tt.configured, tt.iss, tt.schemeless); got != tt.want {
+				t.Errorf("MatchIssuer(%q, %q, %v) = %v, want %v", tt.configured, tt.iss, tt.schemeless, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestCheckClaimsKeepsTheExactIssuer(t *testing.T) {
+	client := &Client{settings: Settings{Issuer: GoogleIssuer, ClientID: "silo", Google: true}}
+	now := time.Now()
+	claims := map[string]any{
+		"iss": "accounts.google.com", "aud": "silo", "sub": "123",
+		"exp": float64(now.Add(time.Minute).Unix()), "iat": float64(now.Unix()),
+	}
+	if err := client.checkClaims(claims, Expectations{}); err != nil {
+		t.Fatalf("checkClaims: %v", err)
+	}
+	if claims["iss"] != GoogleIssuer {
+		t.Errorf("iss = %v after checkClaims, want %q", claims["iss"], GoogleIssuer)
 	}
 }

@@ -53,6 +53,8 @@ type grant struct {
 	redirectURI   string
 	scope         string
 	refreshSerial int
+	// googleOffline marks a Google-mode code that earns a refresh token.
+	googleOffline bool
 }
 
 // pushedRequest is an authorization request stored by the PAR endpoint.
@@ -112,12 +114,19 @@ type IdP struct {
 	// ZeroRefreshExpiresIn sends refresh_expires_in 0, as Keycloak does for
 	// offline tokens while Offline Session Max Limited is off.
 	ZeroRefreshExpiresIn bool
+	// RefreshTokenExpiresIn, when set, is sent as refresh_token_expires_in
+	// with every refresh token (Google, for a token with a fixed end).
+	RefreshTokenExpiresIn int
 	// RotateRefreshTokens issues a new refresh token on every refresh and
 	// revokes the old one.
 	RotateRefreshTokens bool
 	// EchoRefreshToken answers a refresh with the presented refresh token
 	// instead of a new one, as providers without rotation may.
 	EchoRefreshToken bool
+	// RefreshError, when set, refuses every refresh with this error code.
+	RefreshError            string
+	RefreshErrorSubtype     string
+	RefreshErrorDescription string
 	// LoseRefreshResponse commits a refresh, rotation included, and then
 	// answers with this HTTP status instead of the tokens, or closes the
 	// connection without an answer when it is -1: the provider spent the
@@ -125,12 +134,19 @@ type IdP struct {
 	LoseRefreshResponse int
 	// OmitIDTokenOnRefresh leaves id_token out of refresh answers.
 	OmitIDTokenOnRefresh bool
+	// EmptyRefreshAnswer answers a refresh with HTTP 200 and an empty JSON
+	// object: no tokens and no error.
+	EmptyRefreshAnswer bool
+	// MutateTokenResponse edits a successful response after any rotation.
+	MutateTokenResponse func(response map[string]any)
 	// MutateIDToken edits ID token claims just before signing.
 	MutateIDToken func(claims map[string]any)
 	// MutateDiscovery edits the discovery document before it is served.
 	MutateDiscovery func(doc map[string]any)
 	// SignedUserinfo answers userinfo as an application/jwt.
 	SignedUserinfo bool
+	// MutateUserinfo edits the final claims before encoding or signing.
+	MutateUserinfo func(claims map[string]any)
 	// UserinfoStatus, when set, is returned by userinfo instead of claims.
 	UserinfoStatus int
 	// UserinfoDelay holds each userinfo answer back, or until the client
@@ -150,6 +166,8 @@ type IdP struct {
 	// JWKSStatus, when set, makes the JWKS endpoint answer with this status
 	// and no keys. The fetch is still counted.
 	JWKSStatus int
+	// JWKSHeaders supplies cache directives for signing key responses.
+	JWKSHeaders http.Header
 	// AuthMethod requires client_secret_basic or client_secret_post; empty
 	// accepts both.
 	AuthMethod string
@@ -206,6 +224,14 @@ type IdP struct {
 	// secret, as v2.9.0 does.
 	PARIgnoreBasicWithClientID bool
 
+	// Google acts as Google documents offline access. Discovery lists no
+	// offline_access scope. A code earns a refresh token only for
+	// access_type=offline, and only when the person consents: at their first
+	// authorization for the project, or with consent in the prompt. A refresh
+	// answers without a new refresh token, and the token stays valid. Revoke
+	// drops the refresh tokens but not the consent.
+	Google bool
+
 	keys      []*signingKey
 	current   *signingKey
 	foreign   *signingKey
@@ -214,6 +240,7 @@ type IdP struct {
 	refreshes map[string]*grant
 	access    map[string]*grant
 	pushed    map[string]*pushedRequest
+	consented map[string]bool
 
 	// Recorded traffic.
 	Authorizes       []Request
@@ -259,6 +286,7 @@ func New(t testing.TB, opts ...Option) *IdP {
 		refreshes:    map[string]*grant{},
 		access:       map[string]*grant{},
 		pushed:       map[string]*pushedRequest{},
+		consented:    map[string]bool{},
 	}
 	mux := http.NewServeMux()
 	idp.server = httptest.NewTLSServer(mux)
@@ -382,7 +410,7 @@ func (idp *IdP) handleDiscovery(w http.ResponseWriter, r *http.Request) {
 		"userinfo_endpoint":                     idp.endpoint("userinfo"),
 		"jwks_uri":                              idp.endpoint("jwks"),
 		"end_session_endpoint":                  idp.endpoint("logout"),
-		"scopes_supported":                      []string{"openid", "profile", "email", "groups", "offline_access"},
+		"scopes_supported":                      idp.scopesSupported(),
 		"response_types_supported":              []string{"code"},
 		"subject_types_supported":               []string{"public"},
 		"id_token_signing_alg_values_supported": algs,
@@ -402,6 +430,13 @@ func (idp *IdP) handleDiscovery(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, doc)
 }
 
+func (idp *IdP) scopesSupported() []string {
+	if idp.Google {
+		return []string{"openid", "email", "profile"}
+	}
+	return []string{"openid", "profile", "email", "groups", "offline_access"}
+}
+
 func (idp *IdP) handleJWKS(w http.ResponseWriter, r *http.Request) {
 	if !idp.wait(r, func() time.Duration { return idp.JWKSDelay }) {
 		return
@@ -412,6 +447,11 @@ func (idp *IdP) handleJWKS(w http.ResponseWriter, r *http.Request) {
 		idp.mu.Unlock()
 		w.WriteHeader(status)
 		return
+	}
+	for name, values := range idp.JWKSHeaders {
+		for _, value := range values {
+			w.Header().Add(name, value)
+		}
 	}
 	keys := make([]any, 0, len(idp.ExtraJWKS)+len(idp.keys))
 	for _, extra := range idp.ExtraJWKS {
@@ -476,14 +516,30 @@ func (idp *IdP) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unknown test_user", http.StatusBadRequest)
 		return
 	}
+	var googleOffline bool
+	if idp.Google {
+		for _, prompt := range strings.Fields(query.Get("prompt")) {
+			switch prompt {
+			case "none", "select_account", "consent":
+			default:
+				http.Error(w, "unsupported Google prompt", http.StatusBadRequest)
+				return
+			}
+		}
+		user := query.Get("test_user")
+		consents := !idp.consented[user] || slices.Contains(strings.Fields(query.Get("prompt")), "consent")
+		googleOffline = consents && query.Get("access_type") == "offline"
+		idp.consented[user] = true
+	}
 	code := randomString()
 	idp.codes[code] = &grant{
-		user:        query.Get("test_user"),
-		nonce:       query.Get("nonce"),
-		challenge:   query.Get("code_challenge"),
-		method:      query.Get("code_challenge_method"),
-		redirectURI: redirectURI,
-		scope:       query.Get("scope"),
+		user:          query.Get("test_user"),
+		nonce:         query.Get("nonce"),
+		challenge:     query.Get("code_challenge"),
+		method:        query.Get("code_challenge_method"),
+		redirectURI:   redirectURI,
+		scope:         query.Get("scope"),
+		googleOffline: googleOffline,
 	}
 	target, _ := url.Parse(redirectURI)
 	values := target.Query()
@@ -537,11 +593,22 @@ func (idp *IdP) handleToken(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_grant", "error_description": "PKCE verification failed"})
 			return
 		}
-		idp.issueTokens(w, g, true, "")
+		idp.issueTokens(w, g, true, !idp.Google || g.googleOffline, "")
 	case "refresh_token":
+		if idp.RefreshError != "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error": idp.RefreshError, "error_subtype": idp.RefreshErrorSubtype,
+				"error_description": idp.RefreshErrorDescription,
+			})
+			return
+		}
 		g, ok := idp.refreshes[r.PostForm.Get("refresh_token")]
 		if !ok {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_grant", "error_description": "refresh token revoked"})
+			return
+		}
+		if idp.EmptyRefreshAnswer {
+			writeJSON(w, http.StatusOK, map[string]string{})
 			return
 		}
 		if idp.RotateRefreshTokens {
@@ -552,11 +619,11 @@ func (idp *IdP) handleToken(w http.ResponseWriter, r *http.Request) {
 			presented = r.PostForm.Get("refresh_token")
 		}
 		if idp.LoseRefreshResponse != 0 {
-			idp.issueTokens(httptest.NewRecorder(), g, !idp.OmitIDTokenOnRefresh, presented)
+			idp.issueTokens(httptest.NewRecorder(), g, !idp.OmitIDTokenOnRefresh, !idp.Google, presented)
 			idp.loseResponse(w)
 			return
 		}
-		idp.issueTokens(w, g, !idp.OmitIDTokenOnRefresh, presented)
+		idp.issueTokens(w, g, !idp.OmitIDTokenOnRefresh, !idp.Google, presented)
 	default:
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unsupported_grant_type"})
 	}
@@ -689,9 +756,10 @@ func (idp *IdP) clientAuthenticated(r *http.Request) bool {
 	return id == idp.ClientID && secret == idp.ClientSecret
 }
 
-// issueTokens answers a token request; the caller holds the lock. A
-// non-empty reuseRefresh is sent back instead of a new refresh token.
-func (idp *IdP) issueTokens(w http.ResponseWriter, g *grant, withIDToken bool, reuseRefresh string) {
+// issueTokens answers a token request; the caller holds the lock. Without
+// withRefresh the answer carries no refresh token. A non-empty reuseRefresh
+// is sent back instead of a new refresh token.
+func (idp *IdP) issueTokens(w http.ResponseWriter, g *grant, withIDToken, withRefresh bool, reuseRefresh string) {
 	user := idp.Users[g.user]
 	if user == nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_grant"})
@@ -717,7 +785,7 @@ func (idp *IdP) issueTokens(w http.ResponseWriter, g *grant, withIDToken bool, r
 		// A refreshed ID token carries no nonce, per OIDC Core 12.2.
 		g.nonce = ""
 	}
-	if !idp.OmitRefreshToken {
+	if withRefresh && !idp.OmitRefreshToken {
 		refresh := reuseRefresh
 		if refresh == "" {
 			g.refreshSerial++
@@ -728,6 +796,9 @@ func (idp *IdP) issueTokens(w http.ResponseWriter, g *grant, withIDToken bool, r
 		if idp.RefreshExpiresIn != 0 || idp.ZeroRefreshExpiresIn {
 			response["refresh_expires_in"] = idp.RefreshExpiresIn
 		}
+		if idp.RefreshTokenExpiresIn != 0 {
+			response["refresh_token_expires_in"] = idp.RefreshTokenExpiresIn
+		}
 	}
 	if !idp.OmitScope {
 		granted := strings.Fields(g.scope)
@@ -735,6 +806,9 @@ func (idp *IdP) issueTokens(w http.ResponseWriter, g *grant, withIDToken bool, r
 			granted = slices.DeleteFunc(granted, func(scope string) bool { return scope == "offline_access" })
 		}
 		response["scope"] = strings.Join(granted, " ")
+	}
+	if idp.MutateTokenResponse != nil {
+		idp.MutateTokenResponse(response)
 	}
 	writeJSON(w, http.StatusOK, response)
 }
@@ -793,6 +867,11 @@ func (idp *IdP) handleUserinfo(w http.ResponseWriter, r *http.Request) {
 	if idp.SignedUserinfo {
 		claims["iss"] = idp.Issuer
 		claims["aud"] = idp.ClientID
+	}
+	if idp.MutateUserinfo != nil {
+		idp.MutateUserinfo(claims)
+	}
+	if idp.SignedUserinfo {
 		w.Header().Set("Content-Type", "application/jwt")
 		_, _ = w.Write([]byte(idp.sign(claims)))
 		return

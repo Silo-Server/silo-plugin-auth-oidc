@@ -99,6 +99,10 @@ type Config struct {
 
 	AllowedGroups []string
 	AdminGroups   []string
+
+	// googleIssuer is the issuer that gets Google's handling; empty means
+	// oidc.GoogleIssuer. Only tests set another, through Provider.
+	googleIssuer string
 }
 
 // ParseConfig reads Configure or TestConnection entries. Missing keys take
@@ -281,16 +285,102 @@ func (c Config) Problems() []string {
 	return problems
 }
 
+// googleOffline reports whether offline access uses Google's method:
+// Request offline access is on and the issuer is exactly Google's. The
+// sign-in then sends access_type=offline without the offline_access scope,
+// keeps the refresh token Google returns without a scope check, and preserves
+// an existing grant on a repeat sign-in without explicit consent. Every other
+// issuer keeps the scope method: a refresh token there without
+// offline_access granted may be bound to the browser session.
+//
+// It decides what a sign-in asks for and keeps. The rules for a token already
+// stored go by isGoogle: with the setting turned off, CheckAccount still
+// redeems it until the person's next sign-in.
+func (c Config) googleOffline() bool {
+	return c.RequestOfflineAccess && c.isGoogle()
+}
+
+// isGoogle reports whether the issuer is exactly Google's.
+func (c Config) isGoogle() bool {
+	return c.Issuer == c.google()
+}
+
+// ownsGrant checks the issuer and client of a stored, previously verified
+// ID token before sending a refresh token or a logout hint.
+func (c Config) ownsGrant(claims map[string]any, storedClientID string) bool {
+	iss, _ := claims["iss"].(string)
+	return storedClientID == c.ClientID && oidc.MatchIssuer(c.Issuer, iss, c.isGoogle()) && oidc.IssuedTo(claims, c.ClientID)
+}
+
+// grantOwnerChanged can establish a mismatch even with incomplete settings.
+// A missing identifier alone is insufficient evidence of a change.
+func (c Config) grantOwnerChanged(claims map[string]any, storedClientID string) bool {
+	iss, _ := claims["iss"].(string)
+	return (c.Issuer != "" && iss != "" && !oidc.MatchIssuer(c.Issuer, iss, c.isGoogle())) ||
+		(c.ClientID != "" && storedClientID != "" && c.ClientID != storedClientID)
+}
+
+// grantMismatch says, for the log, why a stored grant is not used and what
+// brings the re-check back. It names settings, never a value from the token.
+func (c Config) grantMismatch(claims map[string]any, storedClientID string) string {
+	iss, _ := claims["iss"].(string)
+	sub, _ := claims["sub"].(string)
+	again := "the person signs in again"
+	if c.isGoogle() && !slices.Contains(strings.Fields(c.Prompt), "consent") {
+		// An ordinary Google sign-in may bring no refresh token and then
+		// leaves the stored state in place.
+		again = "the person signs in again with consent (set Prompt to Always ask for consent (consent) until then)"
+	}
+	if !c.RequestOfflineAccess {
+		// A sign-in now stores a state without a refresh token.
+		again = "Request offline access is turned on and " + again
+	}
+	switch {
+	case iss == "" || sub == "":
+		return "the stored ID token is missing or unreadable, so the issuer and client of the stored refresh token are unknown;" +
+			" the account is checked again after " + again
+	case c.Issuer != "" && !oidc.MatchIssuer(c.Issuer, iss, c.isGoogle()):
+		return "the stored refresh token comes from another issuer than the configured Issuer URL;" +
+			" the account is checked again after the setting is restored. A sign-in with a different account key leaves this account unchecked"
+	case storedClientID == "":
+		return "the stored grant does not identify a unique Client ID, so the account is checked again after " + again
+	default:
+		return "the stored refresh token was issued to another client than the configured Client ID;" +
+			" the account is checked again after the setting is restored or " + again
+	}
+}
+
+// issuedByGoogle reports whether ID token claims name Google as the issuer,
+// in either form Google documents, whatever issuer is configured now.
+func (c Config) issuedByGoogle(claims map[string]any) bool {
+	iss, _ := claims["iss"].(string)
+	return oidc.MatchIssuer(c.google(), iss, true)
+}
+
+func (c Config) google() string {
+	if c.googleIssuer != "" {
+		return c.googleIssuer
+	}
+	return oidc.GoogleIssuer
+}
+
 // hasGroupRules reports whether allowed or admin groups are set.
 func (c Config) hasGroupRules() bool {
 	return len(c.AllowedGroups) > 0 || len(c.AdminGroups) > 0
 }
 
 // RequestedScopes returns the scopes to request: openid first, then the
-// configured scopes and the optional groups and offline_access toggles.
+// configured scopes and the optional groups and offline_access toggles. With
+// Google's method offline_access is never sent, not even from Scopes: Google
+// does not list it, and public reports have Google refusing the sign-in with
+// invalid_scope.
 func (c Config) RequestedScopes() []string {
 	scopes := []string{"openid"}
+	google := c.googleOffline()
 	add := func(scope string) {
+		if google && scope == "offline_access" {
+			return
+		}
 		if scope != "" && !slices.Contains(scopes, scope) {
 			scopes = append(scopes, scope)
 		}
@@ -307,6 +397,49 @@ func (c Config) RequestedScopes() []string {
 	return scopes
 }
 
+// googleScopeProblems checks the scopes that would reach Google. Keep this
+// check on authorization requests so it cannot interrupt an existing grant.
+func (c Config) googleScopeProblems(scopes []string) []string {
+	var problems []string
+	if !slices.ContainsFunc(scopes, func(scope string) bool {
+		name := googleIdentityScope(scope)
+		return name == "email" || name == "profile"
+	}) {
+		problems = append(problems, "Google requires email, profile or both in addition to openid. Add email or profile to Scopes.")
+	}
+	if slices.Contains(scopes, "groups") {
+		var remedies []string
+		if c.RequestGroupsScope {
+			remedies = append(remedies, "turn Request the groups scope off")
+		}
+		if slices.Contains(c.Scopes, "groups") {
+			remedies = append(remedies, "remove groups from Scopes")
+		}
+		problems = append(problems, "Google has no groups scope and is reported to refuse a sign-in that asks for it: "+
+			strings.Join(remedies, " and ")+".")
+	}
+	if slices.Contains(scopes, "offline_access") {
+		problems = append(problems, "Google has no offline_access scope and is reported to refuse a sign-in that asks for it:"+
+			" remove offline_access from Scopes; Request offline access sends access_type=offline instead.")
+	}
+	return problems
+}
+
+// googleIdentityScope returns the discovery name for an identity scope,
+// including Google's URL aliases, or an empty string for any other scope.
+func googleIdentityScope(scope string) string {
+	switch scope {
+	case "openid", "email", "profile":
+		return scope
+	case "https://www.googleapis.com/auth/userinfo.email":
+		return "email"
+	case "https://www.googleapis.com/auth/userinfo.profile":
+		return "profile"
+	default:
+		return ""
+	}
+}
+
 func (c Config) clientSettings() oidc.Settings {
 	return oidc.Settings{
 		Issuer:          c.Issuer,
@@ -315,6 +448,7 @@ func (c Config) clientSettings() oidc.Settings {
 		TokenAuthMethod: c.TokenAuthMethod,
 		AllowHS256:      c.AllowHS256,
 		CAPEM:           c.CAPEM,
+		Google:          c.isGoogle(),
 	}
 }
 

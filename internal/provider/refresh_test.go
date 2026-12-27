@@ -74,7 +74,7 @@ func TestCheckAccountRefusedRefreshToken(t *testing.T) {
 		blank := newProvider(t, groupsSettings(idp))
 		account := signIn(t, blank, idp, "alice").account
 		requireAccount(t, account)
-		requireStateKeys(t, account.GetRefreshState(), refreshToken, refreshIssuedAt, refreshGrantedAt, refreshIDToken, refreshSubject)
+		requireStateKeys(t, account.GetRefreshState(), refreshToken, refreshIssuedAt, refreshGrantedAt, refreshIDToken, refreshSubject, refreshClientID)
 		set := newProvider(t, withLifetime(groupsSettings(idp), "30d"))
 		idp.Revoke()
 		requireStatus(t, checkAccount(t, blank, account), pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNSUPPORTED)
@@ -151,7 +151,7 @@ func TestCheckAccountRefusedTokenIsCleared(t *testing.T) {
 	idp.Revoke()
 	resp := checkAccount(t, p, account)
 	requireStatus(t, resp, pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNSUPPORTED)
-	requireStateKeys(t, resp.GetAccount().GetRefreshState(), refreshIDToken, refreshSubject)
+	requireStateKeys(t, resp.GetAccount().GetRefreshState(), refreshIDToken, refreshSubject, refreshClientID)
 	if resp.GetAccount().GetRefreshState().GetFields()[refreshIDToken].GetStringValue() !=
 		account.GetRefreshState().GetFields()[refreshIDToken].GetStringValue() {
 		t.Error("the ID token for the end-session hint was not kept")
@@ -175,7 +175,7 @@ func TestCheckAccountRefusedTokenIsCleared(t *testing.T) {
 		idp.Revoke()
 		resp := checkAccount(t, p, account)
 		requireStatus(t, resp, pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_NOT_PERMITTED)
-		requireStateKeys(t, resp.GetAccount().GetRefreshState(), refreshIDToken, refreshSubject)
+		requireStateKeys(t, resp.GetAccount().GetRefreshState(), refreshIDToken, refreshSubject, refreshClientID)
 	})
 }
 
@@ -254,7 +254,7 @@ func TestCheckAccountLostRefreshResponse(t *testing.T) {
 			account.RefreshState = resp.GetAccount().GetRefreshState()
 			resp = checkAccount(t, p, account)
 			requireStatus(t, resp, pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNSUPPORTED)
-			requireStateKeys(t, resp.GetAccount().GetRefreshState(), refreshIDToken, refreshSubject)
+			requireStateKeys(t, resp.GetAccount().GetRefreshState(), refreshIDToken, refreshSubject, refreshClientID)
 		})
 	}
 	t.Run("the next successful refresh clears the mark", func(t *testing.T) {
@@ -461,5 +461,35 @@ func TestUnreadableLifetimeKeepsSignInWorking(t *testing.T) {
 	}
 	if last := lastStep(resp); last.GetId() == stepSettings {
 		t.Errorf("the connection test stopped at the settings step: %+v", resp.GetSteps())
+	}
+}
+
+// A load that ends in the last moments of one check is not thrown away: the
+// next check finds discovery and the keys cached. Only a check of Google's
+// grant cuts the load short, because only its answer hands the state back.
+func TestCheckAccountKeepsMetadataLoadedLate(t *testing.T) {
+	idp := newIdP(t)
+	cfg := baseSettings(idp)
+	account := signIn(t, newProvider(t, cfg), idp, "alice").account
+	requireAccount(t, account)
+	p := newProvider(t, cfg) // empty discovery and JWKS caches
+	discoveryHits := func() (n int) {
+		idp.Set(func(idp *oidctest.IdP) { n = idp.DiscoveryHits })
+		return n
+	}
+	// Discovery answers after the response reserve of this deadline began.
+	timeout := responseReserve + 500*time.Millisecond
+	idp.Set(func(idp *oidctest.IdP) { idp.DiscoveryDelay = timeout - responseReserve + 250*time.Millisecond })
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	tokens := tokenCount(idp)
+	requireStatus(t, checkAccountCtx(t, ctx, p, account), pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNAVAILABLE)
+	if tokenCount(idp) != tokens {
+		t.Error("the refresh token was redeemed with too little time left")
+	}
+	hits := discoveryHits()
+	requireStatus(t, checkAccount(t, p, account), pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_ACTIVE)
+	if got := discoveryHits(); got != hits {
+		t.Errorf("the next check fetched discovery again: %d requests, want %d", got, hits)
 	}
 }

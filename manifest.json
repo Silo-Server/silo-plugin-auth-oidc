@@ -6,7 +6,7 @@
   "category": "Sign-in",
   "presentation": {
     "display_name": "OpenID Connect Sign-in",
-    "summary": "Sign in to Silo with an OpenID Connect provider such as Authelia, authentik, Pocket ID, Keycloak, Kanidm, Zitadel or Tinyauth.",
+    "summary": "Sign in to Silo with an OpenID Connect provider such as Authelia, authentik, Pocket ID, Keycloak, Kanidm, Zitadel, Tinyauth or Google.",
     "description_markdown": "Adds a \"Sign in with ...\" button that sends people to your OpenID Connect provider. The plugin validates the provider's ID token, reads the person's details and groups, and applies the allowed-groups and admin-groups rules. Silo creates or links the account and manages sessions.",
     "setup_markdown": "1. At your provider, create a confidential client for Silo and register the redirect URI shown on Silo's Sign-in settings page.\n2. Enter the issuer URL, client ID and client secret under **Provider connection**, then run the connection test.\n3. Set the allowed and admin groups under **Access rules** if your provider sends groups.\n4. To let Silo re-check accounts at the provider, turn on **Request offline access** and make the provider's refresh-token lifetime longer than Silo's re-check interval plus about an hour. Unless the provider reports that lifetime, enter it as **Refresh token lifetime** so Silo can tell a revoked token from an expired one. Authelia never reports it. Keycloak reports it for offline tokens only when Offline Session Max Limited is on; otherwise enter the realm's Offline Session Idle (30d by default). If the provider also caps refresh tokens at a fixed age from sign-in, as Zitadel's Refresh Token Expiration does, enter that cap as **Refresh token absolute lifetime**.\n5. If you turn on **Sign out at the provider**, register Silo's sign-in page as a post-logout redirect URI at the provider.\n6. **Pushed authorization requests** sends the sign-in request over the back channel when the provider offers it: choose Always if the provider requires it for Silo's client, or Never if the connection test reports that the provider refuses Silo there.",
     "homepage_url": "https://github.com/Silo-Server/silo-plugin-auth-oidc",
@@ -196,28 +196,28 @@
             "control": "ADMIN_FORM_CONTROL_TEXT",
             "default_value": "openid profile email",
             "placeholder": "openid profile email",
-            "description": "Space-separated. openid is always sent. Zitadel roles need urn:zitadel:iam:org:projects:roles."
+            "description": "Space-separated. openid is always sent. For Google, include email, profile or both. Zitadel roles need urn:zitadel:iam:org:projects:roles."
           },
           {
             "key": "request_groups_scope",
             "label": "Request the groups scope",
             "control": "ADMIN_FORM_CONTROL_SWITCH",
             "default_value": false,
-            "description": "Adds the groups scope. Authelia, Pocket ID, Kanidm and Tinyauth need it for group rules; authentik and Keycloak send groups without it."
+            "description": "Adds the groups scope. Authelia, Pocket ID, Kanidm and Tinyauth need it for group rules; authentik and Keycloak send groups without it. Leave it off for Google, which has no groups scope."
           },
           {
             "key": "request_offline_access",
             "label": "Request offline access",
             "control": "ADMIN_FORM_CONTROL_SWITCH",
             "default_value": false,
-            "description": "Adds offline_access. Silo re-checks accounts at the provider only when the provider grants it; otherwise sessions get an absolute age limit. The provider's refresh-token lifetime must be longer than Silo's re-check interval plus about an hour (Authelia's default of 90 minutes is too short). Leave it off for Kanidm, which refuses scopes missing from its scope map."
+            "description": "Adds the offline_access scope (with Google's issuer, access_type=offline instead) so Silo can re-check accounts. Turning this off stops storing new refresh tokens, though Silo still uses an existing one until the person's next sign-in; without a usable token, sessions get an absolute age limit. Refresh tokens must last longer than Silo's re-check interval plus about an hour (Authelia's default of 90 minutes is too short). Leave it off for Kanidm, which refuses scopes missing from its scope map."
           },
           {
             "key": "refresh_token_lifetime",
             "label": "Refresh token lifetime",
             "control": "ADMIN_FORM_CONTROL_TEXT",
             "placeholder": "30d",
-            "description": "How long one of the provider's refresh tokens lasts, counted from when it was issued or last renewed, such as 90m, 12h or 30d. If several limits apply, enter the shortest. Needed unless the provider reports it: Authelia never does, and Keycloak does only when Offline Session Max Limited is on; otherwise enter the realm's Offline Session Idle (30d by default). Providers refuse expired and revoked tokens with the same error. Within this lifetime, Silo treats a refusal as a revocation and signs the person out, so a value longer than the real one signs people out when their tokens merely expire. If you do not know it, leave it blank: refusals then sign no one out, and sessions keep an absolute age limit.",
+            "description": "How long one of the provider's refresh tokens lasts, counted from when it was issued or last renewed, such as 90m, 12h or 30d. If several limits apply, enter the shortest. Needed unless the provider reports it: Authelia never does, and Keycloak does only when Offline Session Max Limited is on; otherwise enter the realm's Offline Session Idle (30d by default). Providers refuse expired and revoked tokens with the same error. Within this lifetime, Silo treats a refusal as a revocation and signs the person out, so a value longer than the real one signs people out when their tokens merely expire. If you do not know it, leave it blank: a refusal then counts as a revocation only if the provider reports the token's lifetime.",
             "validation": {
               "max_length": 16,
               "pattern": "^\\s*(0|([0-9]{1,4})d|(?:([0-9]{1,6})h)?(?:([0-9]{1,7})m)?)\\s*$"
@@ -239,7 +239,7 @@
             "label": "Prompt",
             "control": "ADMIN_FORM_CONTROL_SELECT",
             "default_value": "",
-            "description": "Asks the provider to show its login or account picker every time.",
+            "description": "Silo can override this prompt when linking or switching accounts. For Google, \"Always ask for credentials\" requests the account picker. With Google offline access enabled, linking always requests consent. Switching accounts also requests consent if you choose \"Always ask for consent\".",
             "options": [
               {
                 "value": "",
@@ -359,7 +359,7 @@
             "control": "ADMIN_FORM_CONTROL_TEXT",
             "default_value": "groups",
             "placeholder": "groups",
-            "description": "A list of names, or an object whose keys are the groups. Zitadel: urn:zitadel:iam:org:project:roles. Dots walk into nested claims, as in realm_access.roles."
+            "description": "A list of names, or an object whose keys are the groups. For Google Workspace, use hd to match the domain in the verified ID token. Zitadel: urn:zitadel:iam:org:project:roles. Dots walk into nested claims, as in realm_access.roles."
           },
           {
             "key": "picture",

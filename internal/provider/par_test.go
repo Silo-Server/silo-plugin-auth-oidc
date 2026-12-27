@@ -653,3 +653,14 @@ func TestIdPRequestURILifetime(t *testing.T) {
 	}
 	requireAccount(t, signIn(t, newProvider(t, baseSettings(required)), required, "alice").account)
 }
+
+// A Google token endpoint error is still an unknown error at PAR.
+func TestPARDoesNotReportTokenEndpointWords(t *testing.T) {
+	idp := parIdP(t)
+	idp.Set(func(idp *oidctest.IdP) { idp.PARStatus, idp.PARError = 400, "admin_policy_enforced" })
+	_, err := initAuthorize(t, context.Background(), newProvider(t, baseSettings(idp)), "host-state")
+	requireCode(t, err, codes.FailedPrecondition, "400 unknown_error", labelPAR)
+	if strings.Contains(err.Error(), "admin_policy_enforced") {
+		t.Errorf("the error repeats a word outside the PAR list: %q", err.Error())
+	}
+}

@@ -238,6 +238,8 @@ func TestIDTokenValidationFailures(t *testing.T) {
 		{"issuer with extra slash", func(c map[string]any) { c["iss"] = c["iss"].(string) + "/" }, "iss"},
 		{"wrong audience", func(c map[string]any) { c["aud"] = "other-client" }, "aud"},
 		{"audience list without client", func(c map[string]any) { c["aud"] = []any{"a", "b"} }, "aud"},
+		{"azp cannot replace the audience", func(c map[string]any) { c["aud"] = []any{"a", "b"}; c["azp"] = "silo" }, "aud"},
+		{"malformed audience list", func(c map[string]any) { c["aud"] = []any{"silo", 42}; c["azp"] = "silo" }, "aud"},
 		{"foreign azp", func(c map[string]any) { c["aud"] = []any{"silo", "project"}; c["azp"] = "other" }, "azp"},
 		{"expired", func(c map[string]any) { c["exp"] = float64(1_000_000) }, "expired"},
 		{"missing exp", func(c map[string]any) { delete(c, "exp") }, "exp is missing"},

@@ -14,6 +14,29 @@ import (
 	"github.com/Silo-Server/silo-plugin-auth-oidc/internal/oidctest"
 )
 
+const (
+	statusActive       = pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_ACTIVE
+	statusNotPermitted = pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_NOT_PERMITTED
+	statusUnavailable  = pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNAVAILABLE
+	statusUnsupported  = pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNSUPPORTED
+)
+
+// recheck runs one account check and keeps the state it returns, as Silo does.
+func recheck(t *testing.T, p *Provider, account *pluginv1.AuthenticateResponse, want pluginv1.CheckAccountStatus) *pluginv1.CheckAccountResponse {
+	t.Helper()
+	resp := checkAccount(t, p, account)
+	requireStatus(t, resp, want)
+	if state := resp.GetAccount().GetRefreshState(); state != nil {
+		account.RefreshState = state
+	}
+	return resp
+}
+
+// leaveGroups takes login out of every group at the provider.
+func leaveGroups(idp *oidctest.IdP, login string) {
+	idp.Set(func(idp *oidctest.IdP) { idp.Users[login].IDTokenClaims["groups"] = []any{} })
+}
+
 func checkAccount(t *testing.T, p *Provider, account *pluginv1.AuthenticateResponse) *pluginv1.CheckAccountResponse {
 	t.Helper()
 	return checkAccountCtx(t, context.Background(), p, account)
@@ -203,12 +226,12 @@ func TestCheckAccountStatuses(t *testing.T) {
 		account.ExternalSubject = "https://old-issuer.example|alice-sub"
 		requireStatus(t, checkAccount(t, p, account), pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_NOT_PERMITTED)
 	})
-	t.Run("refreshed id_token with another sub is UNAVAILABLE", func(t *testing.T) {
+	t.Run("refreshed id_token with another sub is UNSUPPORTED", func(t *testing.T) {
 		idp := newIdP(t)
 		p := newProvider(t, groupsSettings(idp))
 		account := signIn(t, p, idp, "alice").account
 		idp.Set(func(idp *oidctest.IdP) { idp.MutateIDToken = func(c map[string]any) { c["sub"] = "someone-else" } })
-		requireStatus(t, checkAccount(t, p, account), pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNAVAILABLE)
+		requireStatus(t, checkAccount(t, p, account), pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNSUPPORTED)
 	})
 	t.Run("userinfo for another subject is NOT_PERMITTED", func(t *testing.T) {
 		idp := newIdP(t)
@@ -255,7 +278,7 @@ func TestCheckAccountNeedsOfflineAccess(t *testing.T) {
 		p := newProvider(t, cfg)
 		account := signIn(t, p, idp, "alice").account
 		requireAccount(t, account)
-		requireStateKeys(t, account.GetRefreshState(), refreshIDToken, refreshSubject)
+		requireStateKeys(t, account.GetRefreshState(), refreshIDToken, refreshSubject, refreshClientID)
 		requireStatus(t, checkAccount(t, p, account), pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNSUPPORTED)
 		if grant := idp.LastToken().Form.Get("grant_type"); grant != "authorization_code" {
 			t.Errorf("CheckAccount sent a %s grant; it must not redeem anything", grant)
@@ -267,7 +290,7 @@ func TestCheckAccountNeedsOfflineAccess(t *testing.T) {
 		p := newProvider(t, groupsSettings(idp))
 		account := signIn(t, p, idp, "alice").account
 		requireAccount(t, account)
-		requireStateKeys(t, account.GetRefreshState(), refreshIDToken, refreshSubject)
+		requireStateKeys(t, account.GetRefreshState(), refreshIDToken, refreshSubject, refreshClientID)
 		requireStatus(t, checkAccount(t, p, account), pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNSUPPORTED)
 	})
 	t.Run("granted without a scope field", func(t *testing.T) {
@@ -277,7 +300,7 @@ func TestCheckAccountNeedsOfflineAccess(t *testing.T) {
 		p := newProvider(t, groupsSettings(idp))
 		account := signIn(t, p, idp, "alice").account
 		requireAccount(t, account)
-		requireStateKeys(t, account.GetRefreshState(), refreshToken, refreshIssuedAt, refreshGrantedAt, refreshIDToken, refreshSubject)
+		requireStateKeys(t, account.GetRefreshState(), refreshToken, refreshIssuedAt, refreshGrantedAt, refreshIDToken, refreshSubject, refreshClientID)
 		requireStatus(t, checkAccount(t, p, account), pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_ACTIVE)
 	})
 }
@@ -288,7 +311,7 @@ func TestCheckAccountRefreshExpiry(t *testing.T) {
 	p := newProvider(t, groupsSettings(idp))
 	account := signIn(t, p, idp, "alice").account
 	requireAccount(t, account)
-	requireStateKeys(t, account.GetRefreshState(), refreshToken, refreshExpiresAt, refreshIssuedAt, refreshGrantedAt, refreshIDToken, refreshSubject)
+	requireStateKeys(t, account.GetRefreshState(), refreshToken, refreshExpiresAt, refreshIssuedAt, refreshGrantedAt, refreshIDToken, refreshSubject, refreshClientID)
 	expiresAt := account.GetRefreshState().GetFields()[refreshExpiresAt].GetNumberValue()
 	if want := float64(time.Now().Add(time.Hour).Unix()); expiresAt < want-60 || expiresAt > want+60 {
 		t.Fatalf("refresh_expires_at = %v, want about %v", expiresAt, want)
@@ -311,13 +334,14 @@ func TestCheckAccountRefreshExpiry(t *testing.T) {
 		refreshExpiresAt: float64(time.Now().Add(-time.Minute).Unix()),
 		refreshIDToken:   resp.GetAccount().GetRefreshState().GetFields()[refreshIDToken].GetStringValue(),
 		refreshSubject:   "alice-sub",
+		refreshClientID:  idp.ClientID,
 	})}
 	check := checkAccount(t, p, expired)
 	requireStatus(t, check, pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNSUPPORTED)
 	if tokenCount(idp) != tokens {
 		t.Error("an expired refresh token was presented to the provider")
 	}
-	requireStateKeys(t, check.GetAccount().GetRefreshState(), refreshIDToken, refreshSubject)
+	requireStateKeys(t, check.GetAccount().GetRefreshState(), refreshIDToken, refreshSubject, refreshClientID)
 }
 
 func checkAccountRequiringGroups(t *testing.T, p *Provider, account *pluginv1.AuthenticateResponse) *pluginv1.CheckAccountResponse {
@@ -378,10 +402,12 @@ func TestCheckAccountRequiringGroupsWithoutFreshGroups(t *testing.T) {
 }
 
 func TestCheckAccountGroupSourceIsTheConfiguredIssuer(t *testing.T) {
-	// The stored ID token comes from an issuer the settings no longer name,
-	// and the refresh returns groups only in userinfo. Those groups came from
-	// the configured issuer, so the source must name it, not the stored one,
-	// or Silo would keep applying rules confirmed for the old issuer.
+	// A refresh without an ID token gets fresh groups only from userinfo, and
+	// their source names the configured issuer. Before stored grants were
+	// bound to their issuer, this test also ran with a stored ID token from
+	// an issuer the settings no longer name and expected ACTIVE. Such a grant
+	// is no longer redeemed at all: see
+	// TestCheckAccountDoesNotUseAnotherIssuersGrantForGroups.
 	idp := newIdP(t)
 	idp.AddUser("dave", &oidctest.User{Subject: "dave-sub", UserinfoClaims: map[string]any{"groups": []any{"silo-users"}}})
 	idp.Set(func(idp *oidctest.IdP) { idp.OmitIDTokenOnRefresh = true })
@@ -389,26 +415,21 @@ func TestCheckAccountGroupSourceIsTheConfiguredIssuer(t *testing.T) {
 	account := signIn(t, p, idp, "dave").account
 	requireAccount(t, account)
 
-	const oldIssuer = "https://old-idp.example"
-	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.HS256, Key: []byte("0123456789abcdef0123456789abcdef")}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	signed, err := signer.Sign([]byte(`{"iss":"` + oldIssuer + `","sub":"dave-sub"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	oldIDToken, err := signed.CompactSerialize()
-	if err != nil {
-		t.Fatal(err)
-	}
-	account.GetRefreshState().GetFields()[refreshIDToken] = structpb.NewStringValue(oldIDToken)
-	account.ExternalSubject = oldIssuer + "|dave-sub"
-
 	resp := checkAccountRequiringGroups(t, p, account)
 	requireStatus(t, resp, pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_ACTIVE)
 	if got, want := resp.GetAccount().GetGroupMembership().GetSource(), groupSource(idp.Issuer, idp.ClientID, defaultGroupsClaim); got != want {
 		t.Fatalf("group_membership source = %q, want the configured issuer's %q", got, want)
+	}
+}
+
+func TestCheckAccountDoesNotUseAnotherIssuersGrantForGroups(t *testing.T) {
+	old, current := newIdP(t), newIdP(t)
+	account := signIn(t, newProvider(t, baseSettings(old)), old, "alice").account
+	requireAccount(t, account)
+	resp := checkAccountRequiringGroups(t, newProvider(t, baseSettings(current)), account)
+	requireStatus(t, resp, pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNSUPPORTED)
+	if tokenCount(current) != 0 || resp.GetAccount().GetGroupMembership() != nil || resp.GetAccount().GetRefreshState() != nil {
+		t.Error("another issuer's grant was presented, confirmed or used for groups")
 	}
 }
 
@@ -522,7 +543,7 @@ func TestCheckAccountNeverLeaksSecretsInState(t *testing.T) {
 	p := newProvider(t, groupsSettings(idp))
 	account := signIn(t, p, idp, "alice").account
 	resp := checkAccount(t, p, account)
-	requireStateKeys(t, resp.GetAccount().GetRefreshState(), refreshToken, refreshIssuedAt, refreshGrantedAt, refreshIDToken, refreshSubject)
+	requireStateKeys(t, resp.GetAccount().GetRefreshState(), refreshToken, refreshIssuedAt, refreshGrantedAt, refreshIDToken, refreshSubject, refreshClientID, refreshNonce)
 	if strings.Contains(resp.GetAccount().GetRefreshState().String(), idp.ClientSecret) {
 		t.Error("refresh_state contains the client secret")
 	}
