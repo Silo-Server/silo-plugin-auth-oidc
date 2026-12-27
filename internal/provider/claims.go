@@ -40,8 +40,19 @@ func mergeClaims(idToken, userinfo map[string]any) map[string]any {
 	for key, value := range idToken {
 		merged[key] = value
 	}
+	// email_verified describes the address in the same response. A new
+	// address loses the old flag, and a flag alone cannot verify an address
+	// supplied only by the ID token.
+	tokenEmail, _ := idToken[defaultEmailClaim].(string)
+	infoEmail, hasEmail := userinfo[defaultEmailClaim]
+	if hasEmail && infoEmail != tokenEmail {
+		delete(merged, "email_verified")
+	}
 	for key, value := range userinfo {
 		if _, protected := protectedClaims[key]; protected {
+			continue
+		}
+		if key == "email_verified" && !hasEmail {
 			continue
 		}
 		merged[key] = value
@@ -281,10 +292,9 @@ func memberOfAny(configured, actual []string) bool {
 
 // emailVerified passes email_verified through: nil when absent, and the
 // provider's value when it is a boolean or the strings "true"/"false". In
-// OpenID Connect it describes only the standard email claim, so it is nil when
-// the email comes from another claim.
+// OpenID Connect it describes only a nonempty standard email claim.
 func emailVerified(claims map[string]any, emailClaim string) *bool {
-	if emailClaim != defaultEmailClaim {
+	if emailClaim != defaultEmailClaim || stringClaim(claims, emailClaim) == "" {
 		return nil
 	}
 	switch v := claims["email_verified"].(type) {
