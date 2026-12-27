@@ -64,7 +64,7 @@ var ErrUnavailable = errors.New("identity provider unavailable")
 // issuer mismatch or a missing endpoint. Retrying does not help.
 var ErrConfig = errors.New("identity provider misconfigured")
 
-// ErrIncompatibleResponse marks a token or UserInfo response that lacks
+// ErrIncompatibleResponse marks a token response that lacks
 // fields needed to check the account. It cannot establish a revocation.
 var ErrIncompatibleResponse = fmt.Errorf("%w: incompatible response", ErrConfig)
 
@@ -76,9 +76,7 @@ var ErrInvalidToken = errors.New("invalid token")
 // the expected issuer, client, person or sign-in. It wraps ErrInvalidToken.
 var ErrOtherGrant = fmt.Errorf("%w for this sign-in", ErrInvalidToken)
 
-// ErrSubjectMismatch marks a userinfo answer for another subject than the ID
-// token. It wraps ErrInvalidToken; unlike the other validation failures it
-// says the provider vouched for a different person, not that a check failed.
+// ErrSubjectMismatch means UserInfo did not supply the ID token's subject.
 var ErrSubjectMismatch = fmt.Errorf("%w: userinfo sub does not match the ID token sub", ErrInvalidToken)
 
 // Endpoint names used in errors.
@@ -977,35 +975,13 @@ func (c *Client) UserInfo(ctx context.Context, accessToken, expectedSubject stri
 			return nil, err
 		}
 	} else if err := json.Unmarshal(body, &claims); err != nil {
-		return nil, fmt.Errorf("%w: userinfo response is not JSON: %v", ErrIncompatibleResponse, err)
+		return nil, fmt.Errorf("%w: userinfo response is not JSON: %v", ErrConfig, err)
 	}
 	sub, _ := claims["sub"].(string)
-	switch {
-	case sub != "" && sub == expectedSubject:
-		return claims, nil
-	case !validUserInfoSubject(sub):
-		// An unusable answer cannot establish that the account changed.
-		// Only an actual mismatch can trigger a host revocation.
-		return nil, fmt.Errorf("%w: userinfo has no usable sub", ErrIncompatibleResponse)
-	default:
+	if sub == "" || sub != expectedSubject {
 		return nil, ErrSubjectMismatch
 	}
-}
-
-// validUserInfoSubject tells a sub that names somebody else from an unusable
-// one. OIDC Core section 2 limits subject identifiers to 255 ASCII characters.
-// A provider may exceed that, as authentik does for a username such as "josé",
-// so a sub that equals the ID token's is never held to it.
-func validUserInfoSubject(sub string) bool {
-	if len(sub) > 255 || strings.TrimSpace(sub) == "" {
-		return false
-	}
-	for _, ch := range sub {
-		if ch < ' ' || ch > '~' {
-			return false
-		}
-	}
-	return true
+	return claims, nil
 }
 
 func (c *Client) getJSON(ctx context.Context, rawURL string, target any) (http.Header, error) {

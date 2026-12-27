@@ -567,7 +567,7 @@ func (p *Provider) CheckAccount(ctx context.Context, req *pluginv1.CheckAccountR
 			return p.checkWithState(pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_NOT_PERMITTED, nil, state)
 		}
 		p.logger.Warn("account check: userinfo failed", "error", err)
-		return p.checkWithState(checkFailureStatus(err), nil, state)
+		return p.checkWithState(pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNAVAILABLE, nil, state)
 	}
 	if !freshIDToken && cfg.hasGroupRules() {
 		if _, ok := lookupClaim(claims, cfg.GroupsClaim); !ok {

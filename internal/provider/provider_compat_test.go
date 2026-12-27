@@ -3,7 +3,6 @@ package provider
 import (
 	"fmt"
 	"net/http"
-	"strings"
 	"testing"
 
 	pluginv1 "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginproto/silo/plugin/v1"
@@ -179,35 +178,6 @@ func TestRefreshedIDTokenForAnotherGrant(t *testing.T) {
 	}
 }
 
-// OIDC Core limits sub to 255 ASCII characters, but authentik can send the
-// username, and a sub that is the same in the ID token and in userinfo is the
-// same person whatever it is made of.
-func TestSubjectBeyondTheSpecification(t *testing.T) {
-	for _, tt := range []struct {
-		name, sub string
-		signed    bool
-	}{
-		{"not ASCII", "jos\u00e9", false},
-		{"not ASCII, signed userinfo", "\u5c71\u7530", true},
-		{"longer than 255 characters", strings.Repeat("a", 300), false},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			idp := newIdP(t)
-			idp.AddUser("jose", &oidctest.User{Subject: tt.sub, IDTokenClaims: map[string]any{"groups": []any{"silo-users"}}})
-			idp.Set(func(idp *oidctest.IdP) { idp.RotateRefreshTokens, idp.SignedUserinfo = true, tt.signed })
-			p := newProvider(t, groupsSettings(idp))
-			account := signIn(t, p, idp, "jose").account
-			requireAccount(t, account)
-			if got, want := account.GetExternalSubject(), idp.Issuer+"|"+tt.sub; got != want {
-				t.Errorf("external_subject = %q, want %q", got, want)
-			}
-			recheck(t, p, account, statusActive)
-			leaveGroups(idp, "jose")
-			recheck(t, p, account, statusNotPermitted)
-		})
-	}
-}
-
 // Salesforce's access tokens contain "!", which RFC 6750 leaves out of its
 // syntax for Bearer credentials. Its userinfo endpoint takes them all the same.
 func TestAccessTokenBeyondTheBearerSyntax(t *testing.T) {
@@ -289,47 +259,32 @@ func TestUncacheableKeysLoadOncePerCheck(t *testing.T) {
 	}
 }
 
-// A provider can keep returning the same incompatible response after a user
-// loses access. Bound the session while the answer is unusable, and keep the
-// rotated grant so the first valid answer can still enforce the group rule.
+// An incompatible refresh must preserve a rotated grant so the next check
+// can still enforce the group rule.
 func TestIncompatibleRefreshBoundsSessionUntilRecovery(t *testing.T) {
-	for name, change := range map[string]func(*oidctest.IdP){
-		"missing token type": func(i *oidctest.IdP) {
-			i.MutateTokenResponse = func(r map[string]any) { delete(r, "token_type") }
-		},
-		"changed non-ASCII subject": func(i *oidctest.IdP) {
-			i.MutateUserinfo = func(c map[string]any) { c["sub"] = "renée" }
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			idp := newIdP(t)
-			idp.Set(func(i *oidctest.IdP) {
-				i.RotateRefreshTokens, i.OmitIDTokenOnRefresh = true, true
-				i.Users["alice"].Subject = "josé"
-				i.Users["alice"].UserinfoClaims = map[string]any{"groups": []any{"silo-users"}}
-			})
-			p := newProvider(t, groupsSettings(idp))
-			account := signIn(t, p, idp, "alice").account
-			requireAccount(t, account)
-			idp.Set(func(i *oidctest.IdP) {
-				i.Users["alice"].UserinfoClaims["groups"] = []any{}
-				change(i)
-			})
-			for range 2 {
-				resp := checkAccount(t, p, account)
-				requireStatus(t, resp, statusUnsupported)
-				requireRotated(t, account, resp)
-				if resp.GetAccount().GetExternalSubject() != "" {
-					t.Fatal("unusable response confirmed an account")
-				}
-				account.RefreshState = resp.GetAccount().GetRefreshState()
-			}
-			idp.Set(func(i *oidctest.IdP) {
-				i.MutateTokenResponse, i.MutateUserinfo = nil, nil
-			})
-			recheck(t, p, account, statusNotPermitted)
-		})
+	idp := newIdP(t)
+	idp.Set(func(i *oidctest.IdP) {
+		i.RotateRefreshTokens, i.OmitIDTokenOnRefresh = true, true
+		i.Users["alice"].UserinfoClaims = map[string]any{"groups": []any{"silo-users"}}
+	})
+	p := newProvider(t, groupsSettings(idp))
+	account := signIn(t, p, idp, "alice").account
+	requireAccount(t, account)
+	idp.Set(func(i *oidctest.IdP) {
+		i.Users["alice"].UserinfoClaims["groups"] = []any{}
+		i.MutateTokenResponse = func(r map[string]any) { delete(r, "token_type") }
+	})
+	for range 2 {
+		resp := checkAccount(t, p, account)
+		requireStatus(t, resp, statusUnsupported)
+		requireRotated(t, account, resp)
+		if resp.GetAccount().GetExternalSubject() != "" {
+			t.Fatal("unusable response confirmed an account")
+		}
+		account.RefreshState = resp.GetAccount().GetRefreshState()
 	}
+	idp.Set(func(i *oidctest.IdP) { i.MutateTokenResponse = nil })
+	recheck(t, p, account, statusNotPermitted)
 }
 
 // An answer to a refresh that has no usable access token confirms nothing. But
