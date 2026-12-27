@@ -8,19 +8,11 @@ import (
 	"github.com/Silo-Server/silo-plugin-auth-oidc/internal/oidctest"
 )
 
-func TestRefreshKeepsOriginalClaimsAcrossRotations(t *testing.T) {
+func TestRefreshKeepsOriginalNonceAcrossRotations(t *testing.T) {
 	idp := newIdP(t)
+	idp.Set(func(idp *oidctest.IdP) { idp.RotateRefreshTokens = true })
 	cfg := baseSettings(idp)
-	const authTime = 1700000000
-	idp.Set(func(idp *oidctest.IdP) {
-		idp.RotateRefreshTokens = true
-		idp.MutateIDToken = func(c map[string]any) {
-			c["aud"], c["azp"] = []string{idp.ClientID, "project"}, idp.ClientID
-			c["auth_time"] = authTime
-		}
-	})
-	p := newProvider(t, cfg)
-	start := signIn(t, p, idp, "alice")
+	start := signIn(t, newProvider(t, cfg), idp, "alice")
 	account := start.account
 	requireAccount(t, account)
 	nonce := start.init.GetProviderState().GetFields()[stateNonce].GetStringValue()
@@ -29,36 +21,27 @@ func TestRefreshKeepsOriginalClaimsAcrossRotations(t *testing.T) {
 		mutate func(map[string]any)
 		valid  bool
 	}{
-		{"omit nonce and auth_time", nil, true},
-		{"wrong nonce", func(c map[string]any) { c["nonce"] = "unrelated" }, false},
-		{"null nonce", func(c map[string]any) { c["nonce"] = nil }, false},
-		{"changed time", func(c map[string]any) { c["auth_time"] = authTime + 1 }, false},
-		{"invalid time", func(c map[string]any) { c["auth_time"] = "invalid" }, false},
-		{"removed audience", func(c map[string]any) { c["aud"] = idp.ClientID }, false},
-		{"different trusted audience", func(c map[string]any) { c["aud"] = []string{"other", idp.ClientID} }, false},
-		{"original claims", func(c map[string]any) { c["nonce"], c["auth_time"] = nonce, authTime }, true},
+		{"omitted", nil, true},
+		{"empty", func(c map[string]any) { c["nonce"] = "" }, true},
+		{"null", func(c map[string]any) { c["nonce"] = nil }, true},
+		{"unrelated", func(c map[string]any) { c["nonce"] = "unrelated" }, false},
+		{"original", func(c map[string]any) { c["nonce"] = nonce }, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			idp.Set(func(idp *oidctest.IdP) {
-				idp.MutateIDToken = func(c map[string]any) {
-					c["aud"], c["azp"] = []string{"project", idp.ClientID}, idp.ClientID
-					if tc.mutate != nil {
-						tc.mutate(c)
-					}
-				}
-			})
+			idp.Set(func(idp *oidctest.IdP) { idp.MutateIDToken = tc.mutate })
 			before := parseRefreshFields(account.GetRefreshState())
 			resp := checkAccount(t, newProvider(t, cfg), account)
 			requireRotated(t, account, resp)
+			// Saved first, so that a failing row does not fail the next ones.
+			account.RefreshState = resp.GetAccount().GetRefreshState()
 			if tc.valid {
 				requireStatus(t, resp, pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_ACTIVE)
 			} else {
 				requireStatus(t, resp, pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNAVAILABLE)
-				if parseRefreshFields(resp.GetAccount().GetRefreshState()).idToken != before.idToken {
+				if parseRefreshFields(account.GetRefreshState()).idToken != before.idToken {
 					t.Error("a rejected ID token replaced the logout hint")
 				}
 			}
-			account.RefreshState = resp.GetAccount().GetRefreshState()
 		})
 	}
 }

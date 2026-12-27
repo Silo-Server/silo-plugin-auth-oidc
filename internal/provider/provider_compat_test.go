@@ -79,3 +79,51 @@ func TestProviderAddsAudiences(t *testing.T) {
 		})
 	}
 }
+
+// Keycloak moves auth_time forward when the person enters the password again
+// for another application in the same browser session. The offline session in
+// its database keeps the older value, so a restart moves it back.
+func TestProviderMovesAuthTime(t *testing.T) {
+	const signedIn = 1_700_000_000
+	idp := newIdP(t)
+	authTime := func(value any) {
+		idp.Set(func(idp *oidctest.IdP) {
+			idp.RotateRefreshTokens = true
+			idp.MutateIDToken = func(c map[string]any) { c["auth_time"] = value }
+		})
+	}
+	p := newProvider(t, groupsSettings(idp))
+	authTime(signedIn)
+	alice, bob := signIn(t, p, idp, "alice").account, signIn(t, p, idp, "bob").account
+	requireAccount(t, alice)
+	requireAccount(t, bob)
+	for _, value := range []any{signedIn + 600, signedIn - 600, "1700000000", nil} {
+		authTime(value)
+		recheck(t, p, alice, statusActive)
+	}
+
+	idp.Set(func(idp *oidctest.IdP) { idp.Users["bob"].IDTokenClaims["groups"] = []any{"silo-users"} })
+	if role := recheck(t, p, bob, statusActive).GetAccount().GetManagedRole(); role != pluginv1.AuthManagedRole_AUTH_MANAGED_ROLE_USER {
+		t.Errorf("managed_role = %s after bob left the admin group, want USER", role)
+	}
+	leaveGroups(idp, "alice")
+	recheck(t, p, alice, statusNotPermitted)
+}
+
+// Keycloak builds aud from its current mappers, so an administrator's change
+// also reaches the tokens of people who signed in before it.
+func TestProviderChangesAudiencesLater(t *testing.T) {
+	idp := newIdP(t)
+	idp.Set(func(idp *oidctest.IdP) { idp.RotateRefreshTokens = true })
+	p := newProvider(t, groupsSettings(idp))
+	account := signIn(t, p, idp, "alice").account
+	requireAccount(t, account)
+	for _, aud := range []any{[]any{"silo", "account"}, []any{"another-client", "silo"}, "silo"} {
+		idp.Set(func(idp *oidctest.IdP) {
+			idp.MutateIDToken = func(c map[string]any) { c["aud"], c["azp"] = aud, "silo" }
+		})
+		recheck(t, p, account, statusActive)
+	}
+	leaveGroups(idp, "alice")
+	recheck(t, p, account, statusNotPermitted)
+}

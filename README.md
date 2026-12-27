@@ -85,10 +85,9 @@ role, and manages sessions. The plugin holds no Silo account logic.
   Silo needs an account's groups and a re-check brings no groups claim, it
   answers that it cannot check instead of confirming the account.
 - Answers Silo's account re-checks by redeeming the stored refresh token,
-  then re-applies the group rules. A refreshed ID token must retain the
-  original subject and audience. A returned nonce must match the sign-in
-  nonce, and a returned authentication time must agree with the original
-  when known. It keeps a refresh token only when
+  then re-applies the group rules. A refreshed ID token must still name this
+  client and the same subject, and a nonce it returns must match the
+  sign-in's. It keeps a refresh token only when
   **Request offline access** is on and the provider granted `offline_access`
   (Google: see the next point).
   Without one, or once a refresh token is past its lifetime, it reports that
