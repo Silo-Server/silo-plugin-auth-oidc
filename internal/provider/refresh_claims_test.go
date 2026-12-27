@@ -37,7 +37,7 @@ func TestRefreshKeepsOriginalNonceAcrossRotations(t *testing.T) {
 			if tc.valid {
 				requireStatus(t, resp, pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_ACTIVE)
 			} else {
-				requireStatus(t, resp, pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNAVAILABLE)
+				requireStatus(t, resp, pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNSUPPORTED)
 				if parseRefreshFields(account.GetRefreshState()).idToken != before.idToken {
 					t.Error("a rejected ID token replaced the logout hint")
 				}
@@ -65,5 +65,5 @@ func TestGoogleRefreshNonceAfterOmission(t *testing.T) {
 	requireStatus(t, checkAccount(t, p, first.GetAccount()), pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_ACTIVE)
 	// A legacy state that already lost the original nonce cannot verify it.
 	legacy := withStateFields(t, first.GetAccount(), func(fields map[string]any) { delete(fields, refreshNonce) })
-	requireStatus(t, checkAccount(t, p, legacy), pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNAVAILABLE)
+	requireStatus(t, checkAccount(t, p, legacy), pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNSUPPORTED)
 }

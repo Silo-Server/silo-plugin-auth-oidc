@@ -549,6 +549,12 @@ func (p *Provider) CheckAccount(ctx context.Context, req *pluginv1.CheckAccountR
 		verified, err := client.VerifyIDToken(ctx, token.IDToken, state.refreshExpectations(idClaims))
 		if err != nil {
 			p.logger.Warn("account check: refreshed id_token rejected", "error", err)
+			if errors.Is(err, oidc.ErrOtherGrant) {
+				// As an outage this would let the sessions slide for as long
+				// as the provider sends such a token. The stored ID token
+				// stays, so the checks recover if it stops.
+				return p.checkWithState(pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNSUPPORTED, nil, state)
+			}
 			return p.checkWithState(pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNAVAILABLE, nil, state)
 		}
 		claims = verified

@@ -68,6 +68,12 @@ var ErrConfig = errors.New("identity provider misconfigured")
 // validation.
 var ErrInvalidToken = errors.New("invalid token")
 
+// ErrOtherGrant marks a correctly signed ID token that names another issuer,
+// client, person or sign-in than the expected one, or none. It wraps
+// ErrInvalidToken. An unknown signing key or an expired token may be gone by
+// the next refresh, but a provider goes on sending a token like this.
+var ErrOtherGrant = fmt.Errorf("%w for this sign-in", ErrInvalidToken)
+
 // ErrSubjectMismatch marks a userinfo answer for another subject than the ID
 // token. It wraps ErrInvalidToken; unlike the other validation failures it
 // says the provider vouched for a different person, not that a check failed.

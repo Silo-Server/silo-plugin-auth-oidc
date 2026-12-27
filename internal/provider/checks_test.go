@@ -203,12 +203,12 @@ func TestCheckAccountStatuses(t *testing.T) {
 		account.ExternalSubject = "https://old-issuer.example|alice-sub"
 		requireStatus(t, checkAccount(t, p, account), pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_NOT_PERMITTED)
 	})
-	t.Run("refreshed id_token with another sub is UNAVAILABLE", func(t *testing.T) {
+	t.Run("refreshed id_token with another sub is UNSUPPORTED", func(t *testing.T) {
 		idp := newIdP(t)
 		p := newProvider(t, groupsSettings(idp))
 		account := signIn(t, p, idp, "alice").account
 		idp.Set(func(idp *oidctest.IdP) { idp.MutateIDToken = func(c map[string]any) { c["sub"] = "someone-else" } })
-		requireStatus(t, checkAccount(t, p, account), pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNAVAILABLE)
+		requireStatus(t, checkAccount(t, p, account), pluginv1.CheckAccountStatus_CHECK_ACCOUNT_STATUS_UNSUPPORTED)
 	})
 	t.Run("userinfo for another subject is NOT_PERMITTED", func(t *testing.T) {
 		idp := newIdP(t)

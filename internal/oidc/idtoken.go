@@ -192,17 +192,17 @@ func MatchIssuer(configured, iss string, schemeless bool) bool {
 func (c *Client) checkClaims(claims map[string]any, expect Expectations) error {
 	iss, _ := claims["iss"].(string)
 	if !MatchIssuer(c.settings.Issuer, iss, c.settings.SchemelessIssuer) {
-		return fmt.Errorf("%w: iss %q does not match the issuer", ErrInvalidToken, iss)
+		return fmt.Errorf("%w: iss %q does not match the issuer", ErrOtherGrant, iss)
 	}
 	if err := checkClient(claims, c.settings.ClientID); err != nil {
 		return err
 	}
 	sub, _ := claims["sub"].(string)
 	if sub == "" {
-		return fmt.Errorf("%w: sub is missing", ErrInvalidToken)
+		return fmt.Errorf("%w: sub is missing", ErrOtherGrant)
 	}
 	if expect.Subject != "" && sub != expect.Subject {
-		return fmt.Errorf("%w: sub changed", ErrInvalidToken)
+		return fmt.Errorf("%w: sub changed", ErrOtherGrant)
 	}
 	now := time.Now()
 	exp, ok := numericDate(claims["exp"])
@@ -228,7 +228,7 @@ func (c *Client) checkClaims(claims map[string]any, expect Expectations) error {
 	nonce, _ := claims["nonce"].(string)
 	if expect.CheckNonce || (expect.Subject != "" && nonce != "") {
 		if expect.Nonce == "" || subtle.ConstantTimeCompare([]byte(nonce), []byte(expect.Nonce)) != 1 {
-			return fmt.Errorf("%w: nonce does not match", ErrInvalidToken)
+			return fmt.Errorf("%w: nonce does not match", ErrOtherGrant)
 		}
 	}
 	claims["iss"] = c.settings.Issuer
@@ -281,10 +281,10 @@ func IssuedTo(claims map[string]any, clientID string) bool {
 // its own token requests, so one with more audiences is still its own.
 func checkClient(claims map[string]any, clientID string) error {
 	if !slices.Contains(audiences(claims["aud"]), clientID) {
-		return fmt.Errorf("%w: aud does not include the client ID", ErrInvalidToken)
+		return fmt.Errorf("%w: aud does not include the client ID", ErrOtherGrant)
 	}
 	if azp, present := claims["azp"]; present && azp != clientID {
-		return fmt.Errorf("%w: azp is not the client ID", ErrInvalidToken)
+		return fmt.Errorf("%w: azp is not the client ID", ErrOtherGrant)
 	}
 	return nil
 }

@@ -90,8 +90,9 @@ role, and manages sessions. The plugin holds no Silo account logic.
   sign-in's. It keeps a refresh token only when
   **Request offline access** is on and the provider granted `offline_access`
   (Google: see the next point).
-  Without one, or once a refresh token is past its lifetime, it reports that
-  it cannot check, and Silo gives the sessions an absolute age limit instead.
+  Without one, once a refresh token is past its lifetime, or when the
+  refreshed ID token names somebody or something else, it reports that it
+  cannot check, and Silo gives the sessions an absolute age limit instead.
 - Uses Google's own method for offline access when the issuer is exactly
   `https://accounts.google.com`. Google does not list the `offline_access`
   scope and documents `access_type=offline` for refresh tokens, so the
